@@ -22,22 +22,34 @@ if [[ -f compose.yaml ]]; then
   mkdir "$archive"
   cp compose.yaml .env image.env "$archive/"
   cp -r config "$archive/"
-  if [[ -n $(compose ps --status running -q api) ]]; then
-    snapshot="/app/data/deploy-$stamp.sqlite"
-    echo '[deploy] Creating a consistent SQLite snapshot before migrations.'
-    compose exec -T api python - /app/data/radio.db "$snapshot" < "$release/scripts/backup_sqlite.py"
-    echo '[deploy] Copying the verified database snapshot to the private archive.'
-    compose cp "api:$snapshot" "$archive/database.sqlite"
-    compose exec -T api rm -f "$snapshot"
-  else
+  if [[ -z $(compose ps --status running -q api) ]]; then
     echo 'Existing API is stopped: refusing to deploy without a backup.' >&2
     exit 1
   fi
-  echo '[deploy] Stopping collection before the update.'
-  compose stop collector
+  # Writers are stopped first: the snapshot then reflects the last collected state and
+  # cannot be slowed down by collection commits. They restart if the backup fails.
+  workers=(collector)
   if compose config --services | grep -Fxq discovery; then
-    compose stop discovery
+    workers+=(discovery)
   fi
+  echo '[deploy] Stopping collection before the snapshot.'
+  compose stop "${workers[@]}"
+  # Deployments are serialized by the lock: any older snapshot is a leftover of an
+  # interrupted run and only wastes space in the data volume.
+  compose exec -T api sh -c 'rm -f /app/data/deploy-*.sqlite'
+  snapshot="/app/data/deploy-$stamp.sqlite"
+  echo '[deploy] Creating a consistent SQLite snapshot before migrations.'
+  if ! timeout --kill-after=30 900 \
+    docker compose -f compose.yaml exec -T api python - /app/data/radio.db "$snapshot" \
+    < "$release/scripts/backup_sqlite.py"; then
+    echo 'SQLite snapshot failed or timed out: restarting collection, nothing deployed.' >&2
+    compose exec -T api rm -f "$snapshot" || true
+    compose start "${workers[@]}" || true
+    exit 1
+  fi
+  echo '[deploy] Copying the verified database snapshot to the private archive.'
+  compose cp "api:$snapshot" "$archive/database.sqlite"
+  compose exec -T api rm -f "$snapshot"
 fi
 
 echo '[deploy] Installing the new runtime configuration.'

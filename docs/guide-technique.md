@@ -406,16 +406,21 @@ privé sont installés dans `~/track-radio`, les données dans le volume Docker
 `track-radio_radio_data`. Les configurations de radios suivent le dépôt.
 Ne jamais supprimer ce volume pour une mise à jour.
 
-Avant les déploiements suivants, un instantané SQLite cohérent de la base active
-(créé avec l’API de sauvegarde en ligne de SQLite puis contrôlé avec
+Avant les déploiements suivants, le collecteur et le worker de découverte sont
+arrêtés, puis un instantané SQLite cohérent de la base active (créé avec l’API
+de sauvegarde en ligne de SQLite en une seule passe, puis contrôlé avec
 `PRAGMA quick_check`) et la configuration précédente sont conservés dans
-`~/track-radio/backups/`. Les exports JSONL restent disponibles pour les
+`~/track-radio/backups/`. Une copie par petits lots serait reprise à zéro à
+chaque écriture concurrente et pourrait ne jamais se terminer. La sauvegarde est
+limitée à 15 minutes : en cas d’échec ou de dépassement, la collecte est
+relancée et rien n’est déployé. Les instantanés temporaires laissés par un
+déploiement interrompu sont supprimés du volume au déploiement suivant. Les exports JSONL restent disponibles pour les
 sauvegardes manuelles et les imports décrits plus haut. Les
 archives historiques restent dans le volume et ne font pas partie de cet export.
 Prévoir leur sauvegarde externe ainsi qu’une gestion de l’espace disque : les
 sauvegardes et images ne sont pas automatiquement purgées.
 
-Le collecteur est arrêté avant les migrations, puis Compose attend que les deux
+La collecte reste arrêtée pendant les migrations, puis Compose attend que les
 services soient sains. Une courte interruption est possible. En cas d’échec,
 la CI affiche les logs et conserve les sauvegardes ; elle ne restaure pas
 automatiquement une ancienne image avec une base potentiellement migrée.
