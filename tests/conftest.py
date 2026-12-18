@@ -11,6 +11,8 @@ from app.services.search_text import register_search
 
 os.environ["DATABASE_URL"] = "sqlite:///./test-unused.db"
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
+# Most tests issue many searches quickly; the limiter has its own tests.
+os.environ["HEAVY_REQUESTS_PER_MINUTE"] = "0"
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +41,7 @@ def db():
 
 @pytest.fixture
 def client(db):
-    from app.database import get_db
+    from app.database import get_db, get_explore_db, get_heavy_db
     from app.main import app
     from app.services.explorer import _cache as explorer_cache
     from app.services.stats import _cache
@@ -54,6 +56,8 @@ def client(db):
             db.rollback()
 
     app.dependency_overrides[get_db] = request_session
+    app.dependency_overrides[get_heavy_db] = request_session
+    app.dependency_overrides[get_explore_db] = request_session
     with TestClient(app) as result:
         yield result
     app.dependency_overrides.clear()

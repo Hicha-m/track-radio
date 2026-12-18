@@ -27,9 +27,17 @@ x-common: &common
 services:
   api:
     <<: *common
-
-    mem_limit: 160m
-    cpus: 0.5
+    environment:
+      DATABASE_URL: sqlite:////app/data/radio.db
+      ARCHIVE_DIRECTORY: /app/data/archives
+      SQLITE_TMPDIR: /app/data/sqlite-tmp
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Reachable only through the tunnel (no published port): trust its visitor header.
+      CLIENT_IP_HEADER: cf-connecting-ip
+    # The page cache of the database counts in this limit: too low and every
+    # request reads the disk again.
+    mem_limit: ${API_MEMORY_LIMIT:-512m}
+    cpus: ${API_CPUS:-1}
     pids_limit: 64
     healthcheck:
       test: [CMD, python, -c, "import http.client; c=http.client.HTTPConnection('127.0.0.1',8000,timeout=5); c.request('GET','/health'); assert c.getresponse().status == 200"]

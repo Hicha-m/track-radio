@@ -14,7 +14,6 @@ def test_waiting_for_artwork_database_does_not_block_other_requests():
     from app.database import get_db
 
     started, release, finished = Event(), Event(), Event()
-    commits = []
 
     class WaitingDatabase:
         def get(self, model, station_id):
@@ -22,9 +21,6 @@ def test_waiting_for_artwork_database_does_not_block_other_requests():
             release.wait(2)
             finished.set()
             return SimpleNamespace(slug="nrj", website_url=None, metadata_url=None)
-
-        def commit(self):
-            commits.append(True)
 
     app = FastAPI()
     app.include_router(router)
@@ -47,7 +43,6 @@ def test_waiting_for_artwork_database_does_not_block_other_requests():
                 release.set()
                 response = await artwork
             assert response.status_code == 307
-            assert commits == [True]
 
     asyncio.run(run())
 
@@ -102,17 +97,28 @@ def test_artwork_ignores_json_and_limits_page_download():
     asyncio.run(run())
 
 
-def test_station_artwork_is_cached_and_missing_site_is_optional(client, db, monkeypatch):
-    from app import artwork_api
+def factory_for(db):
+    from contextlib import contextmanager
 
-    artwork_api._cache.clear()
+    @contextmanager
+    def factory():
+        yield db
+
+    return factory
+
+
+def test_request_never_fetches_the_site_and_serves_the_worker_result(client, db, monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.services import station_artwork
+
     calls = []
 
     async def discover(client, site):
         calls.append(site)
         return "https://radio.example/logo.jpg"
 
-    monkeypatch.setattr(artwork_api, "discover_image", discover)
+    monkeypatch.setattr(station_artwork, "discover_image", discover)
     station = Station(
         name="Test",
         slug="test",
@@ -121,12 +127,59 @@ def test_station_artwork_is_cached_and_missing_site_is_optional(client, db, monk
     )
     db.add(station)
     db.commit()
+    missing = client.get(f"/api/stations/{station.id}/artwork", follow_redirects=False)
+    assert missing.status_code == 404
+    assert missing.headers["cache-control"] == "public, max-age=300"
+    assert calls == []
+
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert asyncio.run(station_artwork.refresh(factory_for(db), client=object(), now=now)) == 1
     for _ in range(2):
         response = client.get(f"/api/stations/{station.id}/artwork", follow_redirects=False)
         assert response.status_code == 307
         assert response.headers["location"] == "https://radio.example/logo.jpg"
     assert calls == ["https://radio.example/"]
+    # Fresh result: nothing is fetched again before it expires.
+    assert asyncio.run(station_artwork.refresh(factory_for(db), client=object(), now=now)) == 0
+
     station.website_url = None
     db.commit()
     assert client.get(f"/api/stations/{station.id}/artwork").status_code == 404
     assert client.get("/api/stations/999/artwork").status_code == 404
+
+
+def test_worker_retries_missing_images_and_rechecks_changed_sites(db, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import StationArtwork
+    from app.services import station_artwork
+
+    answers = iter([None, "https://radio.example/new.jpg", "https://other.example/logo.png"])
+
+    async def discover(client, site):
+        return next(answers)
+
+    monkeypatch.setattr(station_artwork, "discover_image", discover)
+    station = Station(
+        name="Test",
+        slug="test",
+        stream_url="https://radio.example/live",
+        website_url="https://radio.example/",
+    )
+    directory = Station(name="NRJ", slug="nrj", stream_url="https://nrj.example/live")
+    db.add_all([station, directory])
+    db.commit()
+    factory, start = factory_for(db), datetime(2026, 12, 1, tzinfo=UTC)
+
+    def run(at):
+        return asyncio.run(station_artwork.refresh(factory, client=object(), now=at))
+
+    assert run(start) == 1
+    assert db.get(StationArtwork, station.id).image_url is None
+    assert run(start + timedelta(hours=5)) == 0
+    assert run(start + timedelta(hours=7)) == 1
+    assert db.get(StationArtwork, station.id).image_url == "https://radio.example/new.jpg"
+    station.website_url = "https://other.example/"
+    db.commit()
+    assert run(start + timedelta(hours=8)) == 1
+    assert db.get(StationArtwork, station.id).image_url == "https://other.example/logo.png"

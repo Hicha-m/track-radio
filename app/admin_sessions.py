@@ -14,6 +14,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.client_address import client_address
 from app.config import settings
 from app.database import get_db
 from app.models import AdminSession
@@ -56,7 +57,7 @@ def verify_origin(request):
 
 def login_budget(request, *, consume=True):
     now = monotonic()
-    peer = request.client.host if request.client else "unknown"
+    peer = client_address(request.scope)
     with _attempt_lock:
         for key in list(_attempts):
             if _attempts[key][1] <= now:
@@ -125,7 +126,7 @@ def establish_session(request, response, db):
     db.add(entry)
     db.commit()
     response.set_cookie(COOKIE, secret, httponly=True, secure=True, samesite="strict", path="/")
-    peer = request.client.host if request.client else "unknown"
+    peer = client_address(request.scope)
     with _attempt_lock:
         _attempts.pop(f"ip:{peer}", None)
     return session_state(entry)

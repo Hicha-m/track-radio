@@ -46,11 +46,18 @@ class ExclusionFilters(BaseModel):
 
 
 def exclusion_conditions(value, unicode=True, artist=Play.artist, title=Play.title):
-    conditions = [global_condition(artist, title, unicode=unicode)]
+    return [
+        global_condition(artist, title, unicode=unicode),
+        *personal_conditions(value, unicode, artist, title),
+    ]
+
+
+def personal_conditions(value, unicode=True, artist=Play.artist, title=Play.title):
+    """Only the visitor's own exclusions, for data already filtered by the blacklist."""
     if not value:
-        return conditions
+        return []
     fold = func.fold_text if unicode else func.lower
-    return conditions + [
+    return [
         ~or_(
             *[
                 and_(

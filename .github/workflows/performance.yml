@@ -1,0 +1,64 @@
+name: Performance
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Historique synthétique, en jours (120 ≈ 1 million de passages)
+        required: true
+        default: '120'
+      visitors:
+        description: Visiteurs simultanés de l'accueil
+        required: true
+        default: '10'
+      searchers:
+        description: Utilisateurs simultanés de la recherche
+        required: true
+        default: '2'
+      seconds:
+        description: Durée de la mesure sous charge
+        required: true
+        default: '90'
+  schedule:
+    - cron: '17 4 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: performance
+  cancel-in-progress: false
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DAYS: ${{ inputs.days || '120' }}
+      VISITORS: ${{ inputs.visitors || '10' }}
+      SEARCHERS: ${{ inputs.searchers || '2' }}
+      SECONDS_UNDER_LOAD: ${{ inputs.seconds || '90' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - run: pip install --no-deps -e .
+      - name: Validate inputs
+        run: |
+          for value in "$DAYS" "$VISITORS" "$SEARCHERS" "$SECONDS_UNDER_LOAD"; do
+            [[ "$value" =~ ^[0-9]+$ ]]
+          done
+          python -c 'import os; assert 1 <= int(os.environ["DAYS"]) <= 365 and 1 <= int(os.environ["VISITORS"]) <= 50 and int(os.environ["SEARCHERS"]) <= 10 and 10 <= int(os.environ["SECONDS_UNDER_LOAD"]) <= 600'
+      - name: Generate the synthetic database
+        run: python scripts/perf/generate.py "$RUNNER_TEMP/perf.db" --days "$DAYS"
+      - name: Measure latency (seuils de l'objectif p95)
+        run: |
+          python scripts/perf/run.py "$RUNNER_TEMP/perf.db" \
+            --visitors "$VISITORS" --searchers "$SEARCHERS" --seconds "$SECONDS_UNDER_LOAD" \
+            --output performance.json --max-home-p95 200 --max-errors 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance
+          path: performance.json
+          if-no-files-found: ignore

@@ -9,7 +9,7 @@ from uuid import uuid4
 from sqlalchemy import case, delete, func, insert, literal, or_, select, true, union_all
 
 from app.models import Play, PlayCount, RankingCount, RankingState
-from app.services.exclusions import exclusion_conditions, global_revision
+from app.services.exclusions import exclusion_conditions, global_revision, personal_conditions
 
 PERIODS = {"1": 1, "7": 7, "30": 30, "all": None}
 logger = logging.getLogger(__name__)
@@ -152,7 +152,10 @@ def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=
         )
         .where(
             model.period == period,
-            *exclusion_conditions(
+            # The blacklist was applied while preparing; the revision check below
+            # refuses any generation prepared under another blacklist. Re-checking it
+            # here ran a Python function on every prepared row of every request.
+            *personal_conditions(
                 exclusions,
                 db.get_bind().dialect.name == "sqlite",
                 artist=model.artist,

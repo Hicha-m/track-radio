@@ -10,6 +10,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session
 
 from app.admin_api import router as admin_router
@@ -18,7 +20,8 @@ from app.admin_sessions import current_session
 from app.artwork_api import router as artwork_router
 from app.assets import application_bundle
 from app.catalog_api import router as catalog_router
-from app.database import engine, get_db
+from app.client_address import RateLimitMiddleware
+from app.database import engine, get_db, get_explore_db
 from app.export_api import router as export_router
 from app.i18n import CATALOGUES, language, translate
 from app.loading_profile import LoadingProfileMiddleware, instrument
@@ -37,6 +40,7 @@ instrument(engine)
 app = FastAPI(title="Radio Tracker", version="0.1.0")
 app.add_middleware(LoadingProfileMiddleware)
 app.add_middleware(SecurityMiddleware)
+app.add_middleware(RateLimitMiddleware)
 app.include_router(catalog_router)
 app.include_router(session_router)
 app.include_router(admin_router)
@@ -55,6 +59,29 @@ ASSET_VERSION = hashlib.sha256(
     + BUNDLE
 ).hexdigest()[:12]
 DbSession = Annotated[Session, Depends(get_db)]
+ExploreSession = Annotated[Session, Depends(get_explore_db)]
+
+
+@app.exception_handler(SQLAlchemyTimeoutError)
+def database_saturated(_request: Request, _error: SQLAlchemyTimeoutError):
+    # Every connection is busy: answer quickly rather than queue behind slow work.
+    return JSONResponse(
+        {"detail": "Service momentanément saturé, réessayez dans quelques secondes."},
+        status_code=503,
+        headers={"Retry-After": "2", "Cache-Control": "no-store"},
+    )
+
+
+@app.exception_handler(OperationalError)
+def database_interrupted(_request: Request, error: OperationalError):
+    message = str(getattr(error, "orig", error)).lower()
+    if "interrupted" not in message and "locked" not in message:
+        raise error
+    return JSONResponse(
+        {"detail": "Calcul trop long pour être servi maintenant, réessayez plus tard."},
+        status_code=503,
+        headers={"Retry-After": "5", "Cache-Control": "no-store"},
+    )
 
 
 @app.get("/assets/application.js")
@@ -113,7 +140,7 @@ def exclusions_revision(db: DbSession):
 
 
 @app.get("/api/explore")
-def explore_database(db: DbSession, filters: Annotated[ExploreFilters, Query()]):
+def explore_database(db: ExploreSession, filters: Annotated[ExploreFilters, Query()]):
     result = explore(db, filters)
     return {**result, "items": attach_metadata(db, result["items"])}
 

@@ -111,6 +111,18 @@ def assign_track_identity(mapper, connection, target):
     target.track_id = identity(target.artist, target.title)
 
 
+class StationArtwork(Base):
+    """Official station image found by the worker, read without network on requests."""
+
+    __tablename__ = "station_artwork"
+    station_id: Mapped[int] = mapped_column(
+        ForeignKey("stations.id", ondelete="CASCADE"), primary_key=True
+    )
+    site: Mapped[str] = mapped_column(Text)
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class YouTubeMatch(Base):
     __tablename__ = "youtube_matches"
     track_id: Mapped[str] = mapped_column(String(64), primary_key=True)

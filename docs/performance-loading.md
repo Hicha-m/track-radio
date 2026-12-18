@@ -185,3 +185,76 @@ et la conservation des lignes. Les parcours des cartes radio 1280/414/320 px
 valident aussi états courant/ancien/masqué, pochettes, mises à jour et administration.
 Le relevé après cette dernière modification et le statut terminal de livraison
 restent à vérifier avant clôture du point 2.
+
+## Lot 1 — isolation des requêtes (18 décembre 2026)
+
+### Outil de mesure
+
+`scripts/perf/generate.py` crée une base SQLite synthétique reproductible à partir
+des vraies migrations et de la vraie configuration des radios (graine fixe, aucune
+donnée de production). Par défaut : 26 radios, 120 jours, environ 1,1 million de
+passages, 1,7 Go. `scripts/perf/run.py` démarre un processus API neuf avec les
+options uvicorn du `Dockerfile`, prépare les classements, mesure une première
+visite seule, puis des visiteurs qui rechargent l’accueil (HTML et appels API en
+parallèle, comme le navigateur) pendant que des utilisateurs cherchent et que le
+préparateur tourne. Il donne p50/p95/max par route et sort en échec au-delà des
+seuils demandés. Le workflow manuel et hebdomadaire `performance.yml` l’exécute
+avec un seuil de 200 ms au p95 pour chaque route de l’accueil et zéro erreur.
+
+```bash
+python scripts/perf/generate.py /tmp/perf.db
+python scripts/perf/run.py /tmp/perf.db --visitors 10 --searchers 2 --seconds 90
+```
+
+### Causes reproduites
+
+Avec 10 visiteurs et 2 utilisateurs de la recherche sur cette base, la version
+`bc67b17` sert la page d’accueil complète en 5,0 s au p50 et **10,1 s au p95**,
+avec 1 611 erreurs (`500` après 5 s d’attente de pool, `503` d’uvicorn) :
+
+- deux connexions SQL pour toute l’API : une recherche de 25 à 55 s en occupait une ;
+- `--limit-concurrency 24` alors qu’une page déclenche environ 14 requêtes ;
+- la lecture du classement réappliquait la blacklist avec une fonction Python
+  par ligne préparée, en concurrence pour le GIL avec les recherches ;
+- la découverte des images de station téléchargeait les sites officiels pendant
+  la requête, sous un verrou commun, avec un cache perdu à chaque redémarrage.
+
+En production, la même révision a donné une première visite de 10,7 s (dont
+10,3 s pour une image de station et une réponse `500`) et une recherche par
+défaut interrompue après plus de 60 s.
+
+### Corrections
+
+- Pools séparés interactif / lourd, budget SQL par requête, `503` + `Retry-After`
+  en cas de dépassement ou de saturation (voir `ARCHITECTURE.md`).
+- `--limit-concurrency 256` ; API à 512 Mo et 1 CPU par défaut en production
+  (`API_MEMORY_LIMIT`, `API_CPUS`), le cache disque de la base comptant dans la
+  limite mémoire ; `mmap_size` 256 Mio, cache 4 Mio par connexion.
+- Classement préparé : seules les exclusions personnelles sont évaluées à la
+  lecture ; la blacklist est appliquée à la préparation et la révision vérifiée.
+- Images de station découvertes par le worker et enregistrées (`0019`).
+- Quota de connexion admin et limite de débit des routes coûteuses
+  (`HEAVY_REQUESTS_PER_MINUTE`, 120 par défaut) par adresse du visiteur
+  (`CLIENT_IP_HEADER=cf-connecting-ip` derrière le tunnel).
+- Une fiche catalogue incomplète ne fait plus échouer tout un classement.
+
+### Mesure après correction
+
+Mêmes conditions (10 visiteurs, 2 chercheurs, 90 s, préparateur actif) :
+
+| Route | p95 avant | p95 après |
+| --- | ---: | ---: |
+| `/` (HTML) | 5 009 ms | 59 ms |
+| `/api/stats/prepared` | 1 149 ms | 116 ms |
+| `/api/stations/now-playing` | 5 032 ms | 132 ms |
+| `/api/exclusions/revision` | 5 034 ms | 66 ms |
+| `/api/stations/N/artwork` | 5 041 ms | 72 ms |
+| Page d’accueil complète | 10 064 ms | 173 ms |
+| Erreurs | 1 611 | 14 (recherches interrompues) |
+
+La recherche regroupée sur tout l’historique dépasse toujours son budget de
+10 s et répond `503` au lieu de bloquer le site : elle relève du lot 4 (table des
+morceaux et index plein texte), comme les exclusions sans fonction Python
+(lot 2). Ces chiffres viennent d’une machine de développement à 4 cœurs ; la
+production a moins de CPU et un autre disque, ils ne constituent pas un p95
+de production.

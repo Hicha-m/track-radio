@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import delete, event, func, select, update
 
 from app.models import GlobalExclusion, Play, PlayCount, RankingCount, Station
-from app.services.exclusions import exclusion_id, normalized_pair
+from app.services.exclusions import canonical_exclusions, exclusion_id, normalized_pair
 from app.services.prepared_rankings import PERIODS, read, refresh
 from app.services.stats import cached_top
 
@@ -153,3 +153,28 @@ def test_staging_failure_leaves_published_views_intact(db, history, monkeypatch)
         refresh(factory(db), NOW + timedelta(seconds=30))
     assert read(db, "7", 20, now=NOW) == previous
     assert db.scalar(select(func.count(func.distinct(RankingCount.generation)))) == 1
+
+
+def test_read_relies_on_prepared_blacklist_without_per_row_python_function(db, history):
+    refresh(factory(db), NOW)
+
+    def statements_of(call):
+        captured = []
+
+        def capture(conn, cursor, statement, *args):
+            captured.append(statement)
+
+        event.listen(db.get_bind(), "before_cursor_execute", capture)
+        try:
+            return call(), captured
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", capture)
+
+    result, plain = statements_of(lambda: read(db, "7", 20, now=NOW))
+    assert result["items"]
+    # Without personal exclusions no Python function runs per prepared row.
+    assert not any("fold_text" in sql for sql in plain)
+    hidden = canonical_exclusions(json.dumps([{"artist": "Artist", "title": "Other"}]))
+    personal, filtered = statements_of(lambda: read(db, "7", 20, hidden, now=NOW))
+    assert any("fold_text" in sql for sql in filtered)
+    assert all(t["title"] != "Other" for t in personal["items"])
