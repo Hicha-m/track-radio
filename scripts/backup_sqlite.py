@@ -18,14 +18,13 @@ def backup(source_path: Path, target_path: Path) -> int:
         raise FileNotFoundError(target_path.parent)
 
     source_uri = f"{source_path.as_uri()}?mode=ro"
-    last_percent = -10
 
+    # One backup step copies every page under a single read transaction. Stepped copies are
+    # restarted by SQLite whenever another connection commits, which never ends on a large
+    # database written by the API, the collector and the discovery worker.
     def report(_status: int, remaining: int, total: int) -> None:
-        nonlocal last_percent
         percent = 100 if total == 0 else (total - remaining) * 100 // total
-        if percent >= last_percent + 10 or percent == 100:
-            print(f"Sauvegarde SQLite : {percent}%", flush=True)
-            last_percent = percent
+        print(f"Sauvegarde SQLite : {percent}%", flush=True)
 
     created = False
     try:
@@ -34,7 +33,7 @@ def backup(source_path: Path, target_path: Path) -> int:
         created = True
         with closing(sqlite3.connect(source_uri, uri=True)) as source:
             with closing(sqlite3.connect(target_path)) as target:
-                source.backup(target, pages=512, progress=report, sleep=0.01)
+                source.backup(target, pages=-1, progress=report)
                 result = target.execute("PRAGMA quick_check").fetchone()
                 if result != ("ok",):
                     raise sqlite3.DatabaseError(f"Contrôle SQLite échoué : {result!r}")

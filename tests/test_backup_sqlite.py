@@ -78,3 +78,51 @@ def test_backup_cli_can_be_streamed_to_python_stdin(tmp_path):
     assert b"Instantan" in result.stdout
     with sqlite3.connect(target_path) as snapshot:
         assert snapshot.execute("SELECT title FROM plays").fetchone() == ("Streamed script",)
+
+
+WRITER = """
+import sqlite3, sys, time
+connection = sqlite3.connect(sys.argv[1], timeout=5)
+deadline = time.monotonic() + 20
+ready = False
+while time.monotonic() < deadline:
+    connection.execute("INSERT INTO plays(title) VALUES ('Collecte en cours')")
+    connection.commit()
+    if not ready:
+        print("ready", flush=True)
+        ready = True
+"""
+
+
+def test_backup_completes_in_one_pass_while_another_process_writes(tmp_path, capsys):
+    source_path = tmp_path / "radio.db"
+    target_path = tmp_path / "snapshot.db"
+    with sqlite3.connect(source_path) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        source.execute("CREATE TABLE plays (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+        source.executemany("INSERT INTO plays(title) VALUES (?)", [("x" * 200,)] * 20_000)
+    writer = subprocess.Popen(
+        [sys.executable, "-c", WRITER, str(source_path)], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert writer.stdout.readline() == "ready\n"
+        # Stepped copies are restarted by every concurrent commit and may never finish.
+        assert backup(source_path, target_path) == 1
+    finally:
+        writer.kill()
+        writer.wait()
+
+    progress = [line for line in capsys.readouterr().out.splitlines() if "%" in line]
+    assert progress == ["Sauvegarde SQLite : 100%"]
+    with sqlite3.connect(target_path) as snapshot:
+        assert snapshot.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert snapshot.execute("SELECT count(*) FROM plays").fetchone()[0] >= 20_000
+
+
+def test_deployment_stops_writers_before_the_bounded_snapshot():
+    script = (Path(__file__).resolve().parents[1] / "scripts/deploy.sh").read_text()
+    stop = script.index('compose stop "${workers[@]}"')
+    snapshot = script.index("scripts/backup_sqlite.py")
+    assert stop < snapshot
+    assert "timeout --kill-after=30 900" in script[stop:snapshot]
+    assert 'compose start "${workers[@]}"' in script[snapshot:]
