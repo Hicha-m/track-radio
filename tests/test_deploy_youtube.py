@@ -14,7 +14,8 @@ from app.services import youtube
 
 def deployment_check():
     script = Path("scripts/deploy.sh").read_text()
-    return script.split("compose exec -T api python - <<'PY'", 2)[2].split("\nPY\n", 1)[0]
+    youtube = script.split('"$release/youtube.key" ]]; then', 2)[2]
+    return youtube.split("compose exec -T api python - <<'PY'", 1)[1].split("\nPY\n", 1)[0]
 
 
 def test_deployment_smoke_uses_persistent_database(db, monkeypatch):

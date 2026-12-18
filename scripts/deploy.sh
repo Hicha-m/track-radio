@@ -80,25 +80,8 @@ if ! compose up -d --wait --wait-timeout 420; then
   exit 1
 fi
 if [[ -s "$release/lastfm.key" ]]; then
-  compose exec -T api python - <<'PY'
-import asyncio
-import sys
-import httpx
-from app.services.providers import search_lastfm
-
-async def verify():
-    async with httpx.AsyncClient(timeout=30, headers={"User-Agent": "RadioTracker/0.1"}) as client:
-        for artist, title, page in [(None, "Believe", 1), (None, "Believe", 2), ("GRADUR", "Comme un sheguey", 1)]:
-            result = await search_lastfm(client, artist, title, page, 10)
-            if not result["candidates"]:
-                raise ValueError("No Last.fm results")
-            print("Last.fm production search verified, page", page)
-try:
-    asyncio.run(verify())
-except Exception as error:
-    print("Last.fm verification failed:", type(error).__name__)
-    sys.exit(1)
-PY
+  # Optional provider: a failure is a GitHub warning with its status, not a failed deploy.
+  compose exec -T api python scripts/check_lastfm.py
 fi
 if [[ -s "$release/youtube.key" ]]; then
   compose exec -T api python - <<'PY'
