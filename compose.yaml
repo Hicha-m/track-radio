@@ -29,8 +29,8 @@ services:
     <<: *common
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8000"
-    mem_limit: 160m
-    cpus: 0.5
+    mem_limit: 512m
+    cpus: 1
     pids_limit: 64
     healthcheck:
       test: ["CMD", "python", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1',8000,timeout=5); c.request('GET','/health'); assert c.getresponse().status == 200"]

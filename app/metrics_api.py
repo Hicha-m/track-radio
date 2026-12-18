@@ -13,7 +13,7 @@ from pydantic import Field, field_validator
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, aliased
 
-from app.database import get_db
+from app.database import get_heavy_db
 from app.models import Play, Station, TrackMetadata
 from app.services.exclusions import (
     ExclusionFilters,
@@ -23,7 +23,7 @@ from app.services.exclusions import (
 from app.services.track_identity import identity
 
 router = APIRouter(prefix="/api/stats")
-Db = Annotated[Session, Depends(get_db)]
+Db = Annotated[Session, Depends(get_heavy_db)]
 _cache = OrderedDict()
 _lock = Lock()
 

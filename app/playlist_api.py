@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_heavy_db
 from app.export_api import safe_cell, spotify_search
 from app.models import GlobalExclusion, Play, YouTubeMatch
 from app.services.catalog import attach_metadata
@@ -22,7 +22,7 @@ from app.services.exclusions import ExclusionFilters, normalized_pair
 from app.services.explorer import ExploreFilters, result_query
 
 router = APIRouter(prefix="/api/playlists")
-Db = Annotated[Session, Depends(get_db)]
+Db = Annotated[Session, Depends(get_heavy_db)]
 Filters = Annotated[ExclusionFilters, Query()]
 
 

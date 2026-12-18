@@ -217,11 +217,12 @@ def public_metadata(entry):
         "primary_genre": entry.primary_genre,
         **selected,
         "cover_url": safe_url(selected.get("cover_url")) or safe_url(entry.temporary_cover_url),
+        # An incomplete stored selection must never break a whole ranking or page.
         "recording_id": (
             f"isrc:{selected['isrc']}"
             if selected.get("isrc")
             else f"{selected['provider']}:{selected['provider_id']}"
-            if selected
+            if selected.get("provider") and selected.get("provider_id")
             else None
         ),
     }

@@ -166,10 +166,17 @@ les payloads ni les secrets.
 ### Stockage et accès
 
 La configuration de production du dépôt utilise un fichier SQLite dans le volume
-`radio_data`, partagé par API et worker. Chaque processus crée son moteur SQLAlchemy :
-pool de deux connexions, sans débordement, attente de pool 5 s. SQLite est configuré
-avec WAL, clés étrangères actives, `synchronous=NORMAL`, délai de verrouillage
-5 s et cache configuré à environ 2 Mio par connexion.
+`radio_data`, partagé par API et worker. L’API sépare deux pools SQLAlchemy :
+un pool interactif (8 connexions + 4 en débordement, attente 1 s) pour les pages,
+classements préparés, titres courants et administration, et un pool « lourd »
+(2 + 1, attente 3 s) pour recherche texte, vues regroupées, statistiques,
+playlists et exports. Une recherche coûteuse ne peut donc plus priver l’accueil
+de connexion. Chaque requête a un budget SQL (2 s interactif, 10 s lourd, 15 s
+admin, 30 s export) appliqué par un progress handler SQLite ; un dépassement ou
+un pool saturé répond `503` avec `Retry-After` au lieu de bloquer ou d’échouer
+en `500`. Les sessions des workers n’ont pas de budget. SQLite est configuré avec
+WAL, clés étrangères actives, `synchronous=NORMAL`, délai de verrouillage 5 s,
+cache de 4 Mio par connexion, `mmap_size` de 256 Mio et WAL tronqué à 64 Mio.
 
 Les index portent notamment sur station/date, date, identité, identité/station/date
 et des combinaisons couvrantes pour les classements/périodes SQLite. Leur présence
@@ -215,7 +222,7 @@ Sources : [modèles](app/models.py), [base](app/database.py), [migrations](migra
 | Exploration | Mémoire du processus API | 32 entrées ; 3 s |
 | Réponses navigateur `RadioCache` | Onglet : mémoire et `sessionStorage` si disponible | 40 entrées ; 5 min ; préfixe par version d’assets |
 | Schedule Skyrock | Client HTTP du worker, partagé avec les pochettes | 15 s, verrou des appels concurrents, fraîcheur et fin d’événement revérifiées ; erreurs/Retry-After mutualisés |
-| Découverte d’image de station | Mémoire API, par site, sous verrou asynchrone commun | 128 entrées ; succès 24 h, absence 15 min ; redirection HTTP avec durée distincte |
+| Image officielle de station | SQLite (`station_artwork`), découverte par le worker hors requête | Succès revérifié après 7 jours, absence après 6 h, changement de site immédiat ; redirection 24 h, absence 5 min |
 
 Les clés des caches de résultats concernés comprennent les filtres et la révision
 de blacklist globale. Le navigateur transmet ses exclusions personnelles et

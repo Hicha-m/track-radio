@@ -13,7 +13,7 @@ from pydantic import Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_heavy_db
 from app.models import TrackMetadata
 from app.services.catalog import attach_metadata
 from app.services.explorer import ExploreFilters, result_query
@@ -114,7 +114,9 @@ def safe_cell(value):
 
 
 @router.get("/api/export")
-def export(db: Annotated[Session, Depends(get_db)], filters: Annotated[ExportFilters, Query()]):
+def export(
+    db: Annotated[Session, Depends(get_heavy_db)], filters: Annotated[ExportFilters, Query()]
+):
     allowed = available_fields(filters.view)
     columns = list(allowed) if filters.fields is None else filters.fields.split(",")
     if not columns or any(k not in allowed for k in columns) or len(set(columns)) != len(columns):

@@ -265,3 +265,24 @@ def test_rate_limit_pauses_further_requests_for_that_provider():
         assert len(calls) == 1
     finally:
         _provider_pauses.clear()
+
+
+def test_incomplete_stored_selection_does_not_break_public_metadata():
+    from types import SimpleNamespace
+
+    from app.services.catalog import public_metadata
+
+    entry = SimpleNamespace(
+        id="a" * 64,
+        status="matched",
+        manual=True,
+        lyrics_status="pending",
+        primary_genre=None,
+        temporary_cover_url=None,
+        selected={"title": "Sans fournisseur", "cover_url": "https://img.example/c.jpg"},
+    )
+    result = public_metadata(entry)
+    assert result["recording_id"] is None
+    assert result["cover_url"] == "https://img.example/c.jpg"
+    entry.selected = {"provider": "deezer", "provider_id": "42"}
+    assert public_metadata(entry)["recording_id"] == "deezer:42"

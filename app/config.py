@@ -23,6 +23,18 @@ class Settings(BaseSettings):
     archive_directory: str = "data/archives"
     stations_file: str = "config/stations.json"
     log_level: str = "INFO"
+    # SQL time budget per request; an interrupted query answers 503 instead of
+    # holding a connection and the whole process.
+    sql_request_seconds: float = Field(2, ge=0.1, le=60)
+    sql_heavy_seconds: float = Field(10, ge=0.1, le=120)
+    sql_admin_seconds: float = Field(15, ge=0.1, le=300)
+    sql_export_seconds: float = Field(30, ge=0.1, le=600)
+    sqlite_cache_kib: int = Field(4096, ge=512, le=262144)
+    sqlite_mmap_bytes: int = Field(268435456, ge=0, le=4 * 1024**3)
+    # Header carrying the visitor address, set only behind a trusted proxy
+    # (cf-connecting-ip with Cloudflare Tunnel). Empty: use the TCP peer.
+    client_ip_header: str = ""
+    heavy_requests_per_minute: int = Field(120, ge=0, le=100000)
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

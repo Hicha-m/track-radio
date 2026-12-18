@@ -27,4 +27,4 @@ COPY scripts ./scripts
 COPY config ./config
 USER radio
 EXPOSE 8000
-CMD ["sh", "-c", "alembic upgrade head && python scripts/seed.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --limit-concurrency 24 --timeout-keep-alive 5 --no-access-log"]
+CMD ["sh", "-c", "alembic upgrade head && python scripts/seed.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --limit-concurrency 256 --timeout-keep-alive 5 --no-access-log"]
