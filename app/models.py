@@ -251,7 +251,18 @@ class RankingCount(Base):
     period: Mapped[str] = mapped_column(String(8))
     generation: Mapped[str] = mapped_column(String(32), index=True)
     __table_args__ = (
-        Index("ix_ranking_counts_period_generation", "period", "generation", "station_id"),
+        # One entry per ranking key: the preparer finds changed counts by key and
+        # the reader never visits the table (plays is included).
+        Index(
+            "ix_ranking_counts_key",
+            "period",
+            "generation",
+            "station_id",
+            "track_id",
+            "artist",
+            "title",
+            "plays",
+        ),
     )
     station_id: Mapped[int] = mapped_column(Integer)
     track_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

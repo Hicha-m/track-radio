@@ -94,8 +94,9 @@ function setScope(value) {
   exact.set('view', 'tracks'); exact.set('sort', 'frequency'); window.MusicFilters.exports(exact);
   window.RadioPlaylists?.configure(chartScope);
 }
-function datedStatus(value) {
-  return window.RadioI18n.t(Date.now() - Date.parse(value) > 60000 ? 'ranking.stale' : 'ranking.updated', {time: new Date(value).toLocaleString(window.RadioI18n?.locale || 'fr-FR')});
+function datedStatus(value, staleAfter = 60) {
+  // Long periods refresh less often; the API states how old each may get.
+  return window.RadioI18n.t(Date.now() - Date.parse(value) > staleAfter * 1000 ? 'ranking.stale' : 'ranking.updated', {time: new Date(value).toLocaleString(window.RadioI18n?.locale || 'fr-FR')});
 }
 async function loadChart(force = false) {
   clearTimeout(retryTimer);
@@ -128,7 +129,7 @@ async function loadChart(force = false) {
   if (cached) {
     setScope(cached.data.scope || chartScope);
     renderChart(cached.data.items || cached.data);
-    status.textContent = datedStatus(cached.data.calculated_at || new Date(cached.time).toISOString());
+    status.textContent = datedStatus(cached.data.calculated_at || new Date(cached.time).toISOString(), cached.data.stale_after);
 
   }
   list.setAttribute('aria-busy', 'true');
@@ -146,14 +147,14 @@ async function loadChart(force = false) {
       chartScope = {...chartScope, until: snapshot.until};
       if (snapshot.since) chartScope.since = snapshot.since; else delete chartScope.since;
       setScope(chartScope);
-      window.RadioCache.put(cacheKey, {items: data, scope: {...chartScope}, calculated_at: snapshot.calculated_at});
+      window.RadioCache.put(cacheKey, {items: data, scope: {...chartScope}, calculated_at: snapshot.calculated_at, stale_after: snapshot.stale_after});
       renderChart(data);
       status.textContent = window.RadioI18n.t(snapshot.stale ? 'ranking.stale' : 'ranking.updated', {time: new Date(snapshot.calculated_at).toLocaleString(window.RadioI18n?.locale || 'fr-FR')});
     }
   } catch (error) {
     if (error.name !== 'AbortError' && version === chartVersion) {
       status.textContent = `${error.message}${cached ? window.RadioI18n.t("ui.5e11c8bfaea3") : ''}`;
-      if (cached) { status.textContent = `${datedStatus(cached.data.calculated_at || new Date(cached.time).toISOString())} · ${error.message}`; return; }
+      if (cached) { status.textContent = `${datedStatus(cached.data.calculated_at || new Date(cached.time).toISOString(), cached.data.stale_after)} · ${error.message}`; return; }
       renderedChart = null;
       podium.replaceChildren();
       list.replaceChildren();
