@@ -37,14 +37,12 @@ from app.database import SessionLocal
 from app.services.prepared_rankings import refresh
 refresh(SessionLocal)
 """
+# The production loop itself, with its per-period cadence.
 PREPARER = """
-import time
+import asyncio
 from app.database import SessionLocal
-from app.services.prepared_rankings import refresh
-while True:
-    started = time.monotonic()
-    refresh(SessionLocal)
-    time.sleep(max(1, 30 - (time.monotonic() - started)))
+from app.services.prepared_rankings import loop
+asyncio.run(loop(SessionLocal))
 """
 
 

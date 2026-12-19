@@ -3,15 +3,49 @@
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from time import monotonic
 from uuid import uuid4
 
-from sqlalchemy import case, delete, func, insert, literal, or_, select, true, union_all
+from sqlalchemy import (
+    Column,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    and_,
+    case,
+    delete,
+    func,
+    insert,
+    literal,
+    or_,
+    select,
+    true,
+    union_all,
+    update,
+)
 
 from app.models import Play, PlayCount, RankingCount, RankingState
 from app.services.exclusions import exclusion_conditions, global_revision, personal_conditions
 
 PERIODS = {"1": 1, "7": 7, "30": 30, "all": None}
+# Seconds between refreshes: long windows barely move between two passes.
+INTERVALS = {"1": 30, "7": 120, "30": 600, "all": 600}
+# Beyond this many changed rows, build a new generation instead of one long write.
+REBUILD_ABOVE = 20000
+POLL_SECONDS = 5
+KEYS = ("station_id", "track_id", "artist", "title")
+FRESH = Table(
+    "ranking_fresh",
+    MetaData(),
+    Column("station_id", Integer),
+    Column("track_id", String(64)),
+    Column("artist", String(300)),
+    Column("title", String(500)),
+    Column("plays", Integer),
+    Index("ix_ranking_fresh_key", "station_id", "track_id", "artist", "title"),
+    prefixes=["TEMPORARY"],
+)
 logger = logging.getLogger(__name__)
 
 
@@ -44,99 +78,196 @@ def raw_counts(db, since, until):
 
 
 def cleanup(factory):
+    """Delete rows no published state uses, one (period, generation) at a time."""
     with factory() as db:
-        active = select(RankingState.generation)
-        while True:
-            obsolete = (
-                select(RankingCount.id).where(RankingCount.generation.not_in(active)).limit(1000)
+        published = set(db.execute(select(RankingState.period, RankingState.generation)).all())
+        pairs = db.execute(select(RankingCount.period, RankingCount.generation).distinct()).all()
+        db.rollback()
+        for period, generation in set(pairs) - published:
+            while True:
+                obsolete = (
+                    select(RankingCount.id)
+                    .where(RankingCount.period == period, RankingCount.generation == generation)
+                    .limit(5000)
+                )
+                result = db.execute(delete(RankingCount).where(RankingCount.id.in_(obsolete)))
+                db.commit()
+                if result.rowcount == 0:
+                    break
+
+
+def stale_after(period):
+    return max(60, 2 * INTERVALS[period])
+
+
+def _stage(db, period, cutoff):
+    """Fill the temporary table with the exact counts of one window, totals included."""
+    FRESH.drop(db.connection(), checkfirst=True)
+    FRESH.create(db.connection())
+    days = PERIODS[period]
+    source = raw_counts(db, cutoff - timedelta(days=days) if days else None, cutoff)
+    keys = [source.c[k] for k in KEYS]
+    db.execute(
+        insert(FRESH).from_select(
+            [*KEYS, "plays"], select(*keys, func.sum(source.c.plays)).group_by(*keys)
+        )
+    )
+    # The all-stations view, prepared so the common read need not regroup stations.
+    db.execute(
+        insert(FRESH).from_select(
+            [*KEYS, "plays"],
+            select(
+                literal(0), FRESH.c.track_id, FRESH.c.artist, FRESH.c.title, func.sum(FRESH.c.plays)
             )
-            result = db.execute(delete(RankingCount).where(RankingCount.id.in_(obsolete)))
-            db.commit()
-            if result.rowcount == 0:
-                break
+            .where(FRESH.c.station_id != 0)
+            .group_by(FRESH.c.track_id, FRESH.c.artist, FRESH.c.title),
+        )
+    )
 
 
-def refresh(factory, now=None):
-    cutoff = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None, microsecond=0)
-    generation = uuid4().hex
-    # A single configured preparer stages short batches while collection keeps writing.
-    # Publishing four state rows is atomic; a failed build leaves the last views intact.
-    try:
-        with factory() as source_db:
-            connection = source_db.connection()
-            if connection.dialect.name == "sqlite":
-                raw = connection.connection.driver_connection
-                if not raw.in_transaction:
-                    connection.exec_driver_sql("BEGIN")
+def _diff(db, period, generation):
+    """Changes from the published rows to the staged counts, by ranking row id."""
+    published = (RankingCount.period == period) & (RankingCount.generation == generation)
+    same = and_(
+        RankingCount.station_id == FRESH.c.station_id,
+        RankingCount.track_id.is_not_distinct_from(FRESH.c.track_id),
+        RankingCount.artist.is_not_distinct_from(FRESH.c.artist),
+        RankingCount.title == FRESH.c.title,
+    )
+    queries = (
+        select(RankingCount.id, FRESH.c.plays)
+        .join(FRESH, same)
+        .where(published, RankingCount.plays != FRESH.c.plays),
+        select(RankingCount.id).where(published, ~select(FRESH.c.plays).where(same).exists()),
+        select(FRESH).where(~select(RankingCount.id).where(published, same).exists()),
+    )
+    changes, budget = [], REBUILD_ABOVE + 1
+    # Read at most the rebuild threshold: a larger difference is never held in memory.
+    for query in queries:
+        rows = db.execute(query).mappings().fetchmany(budget)
+        budget -= len(rows)
+        changes.append(rows)
+        if budget <= 0:
+            return None
+    return changes
+
+
+def _lock(db):
+    # Take the write lock before checking what was read in the snapshot.
+    db.execute(delete(RankingCount).where(RankingCount.id == -1))
+
+
+def _publish(db, period, cutoff, revision, generation, expected):
+    """Within the write transaction: refuse if the blacklist or the published set moved."""
+    state = db.get(RankingState, period)
+    current = (state.generation, state.calculated_at) if state else None
+    if global_revision(db) != revision or current != expected:
+        db.rollback()
+        return False
+    if state is None:
+        state = RankingState(period=period)
+        db.add(state)
+    state.calculated_at, state.exclusion_revision = cutoff, revision
+    state.generation = generation
+    db.commit()
+    return True
+
+
+def _refresh_period(factory, period, cutoff, generation):
+    """Apply a small difference in one transaction, or build a new generation aside.
+
+    Returns True when rows of a new generation were written."""
+    with factory() as source_db:
+        connection = source_db.connection()
+        if connection.dialect.name == "sqlite":
+            raw = connection.connection.driver_connection
+            if not raw.in_transaction:
+                connection.exec_driver_sql("BEGIN")
+        try:
             revision = global_revision(source_db)
-            for period, days in PERIODS.items():
-                since = cutoff - timedelta(days=days) if days else None
-                source = raw_counts(source_db, since, cutoff)
-                grouped = select(
-                    literal(period).label("period"),
-                    literal(generation).label("generation"),
-                    source.c.station_id,
-                    source.c.track_id,
-                    source.c.artist,
-                    source.c.title,
-                    func.sum(source.c.plays).label("plays"),
-                ).group_by(source.c.station_id, source.c.track_id, source.c.artist, source.c.title)
-                rows = source_db.execute(grouped).mappings()
-                while batch := rows.fetchmany(500):
-                    with factory() as writer:
-                        writer.execute(insert(RankingCount), [dict(row) for row in batch])
-                        writer.commit()
-                # Prepare the all-stations view too; the common read need not
-                # regroup a separate row for every station playing the same song.
+            state = source_db.get(RankingState, period)
+            expected = (state.generation, state.calculated_at) if state else None
+            _stage(source_db, period, cutoff)
+            changes = state and _diff(source_db, period, state.generation)
+            if changes is not None:
+                changed, gone, added = changes
+                gone = [row["id"] for row in gone]
                 with factory() as writer:
-                    total = (
-                        select(
-                            literal(period),
-                            literal(generation),
-                            literal(0),
-                            RankingCount.track_id,
-                            RankingCount.artist,
-                            RankingCount.title,
-                            func.sum(RankingCount.plays),
+                    _lock(writer)
+                    if changed:
+                        writer.execute(update(RankingCount), [dict(row) for row in changed])
+                    for start in range(0, len(gone), 500):
+                        writer.execute(
+                            delete(RankingCount).where(
+                                RankingCount.id.in_(gone[start : start + 500])
+                            )
                         )
-                        .where(
-                            RankingCount.period == period,
-                            RankingCount.generation == generation,
-                            RankingCount.station_id != 0,
-                        )
-                        .group_by(RankingCount.track_id, RankingCount.artist, RankingCount.title)
-                    )
-                    writer.execute(
-                        insert(RankingCount).from_select(
+                    if added:
+                        writer.execute(
+                            insert(RankingCount),
                             [
-                                "period",
-                                "generation",
-                                "station_id",
-                                "track_id",
-                                "artist",
-                                "title",
-                                "plays",
+                                {**row, "period": period, "generation": state.generation}
+                                for row in added
                             ],
-                            total,
                         )
+                    _publish(writer, period, cutoff, revision, state.generation, expected)
+                return False
+            rows = source_db.execute(select(FRESH)).mappings()
+            while batch := rows.fetchmany(2000):
+                with factory() as writer:
+                    writer.execute(
+                        insert(RankingCount),
+                        [{**row, "period": period, "generation": generation} for row in batch],
                     )
                     writer.commit()
-        with factory() as db:
-            # Force a write transaction before checking the exclusions used for publication.
-            db.execute(delete(RankingCount).where(RankingCount.id == -1))
-            if global_revision(db) != revision:
-                db.rollback()
-                return
-            for period in PERIODS:
-                state = db.get(RankingState, period)
-                if state is None:
-                    state = RankingState(period=period)
-                    db.add(state)
-                state.calculated_at, state.exclusion_revision = cutoff, revision
-                state.generation = generation
-            db.commit()
+            with factory() as writer:
+                _lock(writer)
+                _publish(writer, period, cutoff, revision, generation, expected)
+            return True
+        finally:
+            FRESH.drop(source_db.connection(), checkfirst=True)
+
+
+def refresh(factory, now=None, periods=None):
+    """Bring the given periods (all by default) up to date at one exact cutoff.
+
+    Usually only counts that changed are written; the published views stay
+    consistent because each period's changes and its state commit together."""
+    cutoff = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None, microsecond=0)
+    generation = uuid4().hex
+    built = False
+    try:
+        for period in PERIODS if periods is None else periods:
+            built = _refresh_period(factory, period, cutoff, generation) or built
+    except BaseException:
+        built = True  # Remove rows of an unpublished generation.
+        raise
     finally:
-        cleanup(factory)
+        if built:
+            cleanup(factory)
+
+
+def due(db, now=None):
+    """Periods whose cadence elapsed, plus every period after a blacklist change."""
+    now = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None)
+    revision = global_revision(db)
+    states = {s.period: s for s in db.scalars(select(RankingState))}
+    db.rollback()
+    return [
+        period
+        for period in PERIODS
+        if (state := states.get(period)) is None
+        or state.exclusion_revision != revision
+        or (now - state.calculated_at).total_seconds() >= INTERVALS[period]
+    ]
+
+
+def refresh_due(factory, now=None):
+    with factory() as db:
+        periods = due(db, now)
+    if periods:
+        refresh(factory, now, periods)
+    return periods
 
 
 def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=None):
@@ -201,7 +332,8 @@ def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=
         "calculated_at": cutoff,
         "since": cutoff - timedelta(days=days) if days else None,
         "until": cutoff,
-        "stale": ((now or datetime.now(UTC)) - cutoff).total_seconds() > 60,
+        "stale": ((now or datetime.now(UTC)) - cutoff).total_seconds() > stale_after(period),
+        "stale_after": stale_after(period),
         "items": [
             {"artist": r.artist, "title": r.title, "plays": r.plays}
             for r in rows
@@ -220,10 +352,15 @@ async def loop(factory):
     with factory() as db:
         ranking_engine = make_engine(db.get_bind().url.render_as_string(hide_password=False))
     ranking_factory = sessionmaker(bind=ranking_engine, expire_on_commit=False)
+    try:
+        await asyncio.to_thread(cleanup, ranking_factory)
+    except Exception:
+        logger.warning("Nettoyage des classements préparés indisponible")
     while True:
-        started = monotonic()
         try:
-            await asyncio.to_thread(refresh, ranking_factory)
+            await asyncio.to_thread(refresh_due, ranking_factory)
         except Exception:
-            logger.warning("Préparation du classement indisponible ; nouvel essai dans 30 s")
-        await asyncio.sleep(max(1, 30 - (monotonic() - started)))
+            logger.warning(
+                "Préparation du classement indisponible ; nouvel essai dans %s s", POLL_SECONDS
+            )
+        await asyncio.sleep(POLL_SECONDS)

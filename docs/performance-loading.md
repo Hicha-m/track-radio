@@ -258,3 +258,31 @@ morceaux et index plein texte), comme les exclusions sans fonction Python
 (lot 2). Ces chiffres viennent d’une machine de développement à 4 cœurs ; la
 production a moins de CPU et un autre disque, ils ne constituent pas un p95
 de production.
+
+### Lot 3 : préparateur de classements par différence
+
+Avant, le préparateur recalculait les quatre périodes toutes les 30 s, réécrivait
+une génération complète puis supprimait la précédente. Sur la base de mesure
+(1,1 million de passages), chaque cycle produisait environ 440 000 lignes,
+durait 12 à 17 s de CPU et écrivait environ 500 Mo sur disque, soit plus d’un
+cœur à moitié occupé et environ 1 Go écrit par minute.
+
+Désormais (migration 0020), chaque période suit sa cadence : 30 s pour 24 h,
+2 min pour 7 jours, 10 min pour 30 jours et tout l’historique, et toutes après un
+changement de blacklist. Seuls les comptes modifiés sont écrits.
+
+| Période | Durée d’une actualisation | Écrit durablement |
+| --- | ---: | ---: |
+| 24 h | 0,06 s | ≈ 0,2 Mo |
+| 7 jours | 0,33 s | ≈ 0,2 Mo |
+| 30 jours | 1,2 s | ≈ 0,2 Mo |
+| Tout l’historique | 4,0 s | ≈ 0,2 Mo |
+
+Le CPU moyen du préparateur passe d’environ 50 % d’un cœur à environ 1,5 %, et
+les écritures d’environ 1 Go/min à moins de 1 Mo/min. Sur la machine de mesure
+(4 cœurs, disque local rapide), la latence de l’accueil ne change pas au-delà de
+la variance (page complète au p95 : 124 à 174 ms contre 139 ms, sans chercheurs),
+car le préparateur y tourne sur un autre cœur. Le gain attendu concerne le
+serveur de production, au disque plus lent, où des pics réguliers suivaient le
+cycle de 30 s ; il reste à vérifier sur place.
+

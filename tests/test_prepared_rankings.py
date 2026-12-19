@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import delete, event, func, select, update
 
-from app.models import GlobalExclusion, Play, PlayCount, RankingCount, Station
+from app.models import GlobalExclusion, Play, PlayCount, RankingCount, RankingState, Station
 from app.services.exclusions import canonical_exclusions, exclusion_id, normalized_pair
 from app.services.prepared_rankings import PERIODS, read, refresh
 from app.services.stats import cached_top
@@ -178,3 +178,147 @@ def test_read_relies_on_prepared_blacklist_without_per_row_python_function(db, h
     personal, filtered = statements_of(lambda: read(db, "7", 20, hidden, now=NOW))
     assert any("fold_text" in sql for sql in filtered)
     assert all(t["title"] != "Other" for t in personal["items"])
+
+
+def snapshot(db, now):
+    stations = [(), *[(s,) for s in db.scalars(select(Station.id))]]
+    return {
+        (period, selected): read(db, period, 100, station_ids=selected, now=now)["items"]
+        for period in PERIODS
+        for selected in stations
+    }
+
+
+def expected(db, now):
+    cutoff = now.replace(tzinfo=None)
+    stations = [(), *[(s,) for s in db.scalars(select(Station.id))]]
+    return {
+        (period, selected): [
+            {"artist": a, "title": t, "plays": n}
+            for a, t, n in cached_top(
+                db,
+                None,
+                cutoff - timedelta(days=PERIODS[period]) if PERIODS[period] else None,
+                cutoff,
+                100,
+                "",
+                selected,
+            )
+        ]
+        for period in PERIODS
+        for selected in stations
+    }
+
+
+def test_incremental_refresh_writes_only_changes_and_matches_a_full_rebuild(db, history):
+    refresh(factory(db), NOW)
+    generation = db.scalar(select(RankingCount.generation).limit(1))
+    later = NOW + timedelta(minutes=10)
+    first = db.scalar(select(Play).order_by(Play.id))
+    db.execute(update(Play).where(Play.id == first.id).values(title="Corrected", track_id=None))
+    db.execute(delete(Play).where(Play.id == first.id + 1))
+    db.add(
+        Play(
+            station_id=history[1].id,
+            artist=None,
+            title="New",
+            detected_at=later - timedelta(seconds=5),
+            last_seen_at=later,
+            source="json",
+            raw_metadata="new",
+        )
+    )
+    artist, title = normalized_pair("ARTIST", "Song")
+    db.add(
+        GlobalExclusion(
+            id=exclusion_id(artist, title),
+            artist=artist,
+            title=title,
+            artist_normalized=artist,
+            title_normalized=title,
+        )
+    )
+    db.commit()
+    refresh(factory(db), later)
+    assert snapshot(db, later) == expected(db, later)
+    # The published rows were changed in place: no second generation was built.
+    assert set(db.scalars(select(RankingCount.generation).distinct())) == {generation}
+    # A rebuild from scratch gives exactly the same views.
+    incremental = snapshot(db, later)
+    db.execute(delete(RankingCount))
+    db.execute(delete(RankingState))
+    db.commit()
+    refresh(factory(db), later)
+    assert snapshot(db, later) == incremental
+
+
+def test_unchanged_counts_publish_without_rewriting_rows(db, history):
+    refresh(factory(db), NOW)
+    rows = db.execute(select(RankingCount.id, RankingCount.plays)).all()
+    statements = []
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    event.listen(db.get_bind(), "before_cursor_execute", capture)
+    try:
+        refresh(factory(db), NOW)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture)
+    assert db.execute(select(RankingCount.id, RankingCount.plays)).all() == rows
+    assert not any(
+        "INSERT INTO ranking_counts" in s or "UPDATE ranking_counts" in s for s in statements
+    )
+
+
+def test_large_difference_builds_a_new_generation_and_removes_the_old(db, history, monkeypatch):
+    from app.services import prepared_rankings
+
+    refresh(factory(db), NOW)
+    old = db.scalar(select(RankingCount.generation).limit(1))
+    db.execute(delete(Play).where(Play.id % 2 == 0))
+    db.commit()
+    monkeypatch.setattr(prepared_rankings, "REBUILD_ABOVE", 0)
+    later = NOW + timedelta(minutes=1)
+    refresh(factory(db), later)
+    generations = set(db.scalars(select(RankingCount.generation).distinct()))
+    assert len(generations) == 1 and old not in generations
+    assert snapshot(db, later) == expected(db, later)
+
+
+def test_periods_follow_their_cadence_and_a_blacklist_change_refreshes_all(db, history):
+    from app.services.prepared_rankings import INTERVALS, due, refresh_due
+
+    assert due(db, NOW) == list(PERIODS)
+    assert refresh_due(factory(db), NOW) == list(PERIODS)
+    assert due(db, NOW + timedelta(seconds=INTERVALS["1"] - 1)) == []
+    assert due(db, NOW + timedelta(seconds=INTERVALS["1"])) == ["1"]
+    assert due(db, NOW + timedelta(seconds=INTERVALS["7"])) == ["1", "7"]
+    assert due(db, NOW + timedelta(seconds=INTERVALS["all"])) == list(PERIODS)
+    refresh_due(factory(db), NOW + timedelta(seconds=INTERVALS["1"]))
+    assert read(db, "1", 1)["calculated_at"] == NOW + timedelta(seconds=INTERVALS["1"])
+    assert read(db, "all", 1)["calculated_at"] == NOW
+    artist, title = normalized_pair("Artist", "Song")
+    db.add(
+        GlobalExclusion(
+            id=exclusion_id(artist, title),
+            artist=artist,
+            title=title,
+            artist_normalized=artist,
+            title_normalized=title,
+        )
+    )
+    db.commit()
+    assert due(db, NOW + timedelta(seconds=1)) == list(PERIODS)
+
+
+@pytest.mark.parametrize("period", PERIODS)
+def test_staleness_follows_the_period_cadence(db, history, period):
+    from app.services.prepared_rankings import stale_after
+
+    refresh(factory(db), NOW)
+    limit = stale_after(period)
+    assert limit >= 60
+    fresh = read(db, period, 5, now=NOW + timedelta(seconds=limit))
+    late = read(db, period, 5, now=NOW + timedelta(seconds=limit + 1))
+    assert not fresh["stale"] and late["stale"] and fresh["stale_after"] == limit

@@ -216,7 +216,7 @@ Sources : [modèles](app/models.py), [base](app/database.py), [migrations](migra
 
 | Cache existant | Portée | Limite et expiration dans le code |
 | --- | --- | --- |
-| Classements courants préparés | SQLite, partagés entre API et worker | Générations persistantes, cadence de 30 s ; heure et révision d’exclusions vérifiées |
+| Classements courants préparés | SQLite, partagés entre API et worker | Mis à jour par différence ; 30 s (24 h), 2 min (7 j), 10 min (30 j, tout) et aussitôt après un changement de blacklist ; heure et révision d’exclusions vérifiées |
 | Classement particulier `cached_top` | Mémoire du processus API | 64 entrées ; 30 s par défaut, paramétrables |
 | Statistiques détaillées | Mémoire du processus API | 64 entrées ; 30 s |
 | Exploration | Mémoire du processus API | 32 entrées ; 3 s |
@@ -345,6 +345,15 @@ Il dispose de connexions distinctes de la collecte ; aucun Redis ni service exte
 n’est ajouté. Le lecteur vérifie la révision globale et applique les exclusions
 personnelles et globales avant agrégation/limite. Les vues courantes ne dépendent
 plus du cache mémoire de l’API. Les fenêtres particulières restent à la demande.
+
+Depuis la migration 0020 (lot 3 du plan de performance), chaque période a sa
+cadence (`INTERVALS`). Le préparateur calcule les comptes dans une table
+temporaire pendant l’instantané, compare avec les lignes publiées grâce à
+l’index `ix_ranking_counts_key`, puis applique seulement les comptes modifiés,
+apparus ou disparus, avec l’état de la période, dans une seule transaction
+d’écriture. Une différence de plus de 20 000 lignes ou une première préparation
+construit une nouvelle génération à part, publiée ensuite atomiquement. Une
+réponse est signalée en retard (`stale`) au-delà de deux cadences, au moins 60 s.
 
 Le navigateur charge un bundle ordonné et différé. La session administrateur et la vérification de révision ne
 bloquent plus les lectures publiques fraîches, filtrées côté serveur. Les caches
