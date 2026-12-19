@@ -26,6 +26,10 @@ ADVICE = {
     16: "erreur temporaire Last.fm",
     26: "clé suspendue par Last.fm : en demander une nouvelle",
     29: "limite de débit Last.fm atteinte",
+    33: (
+        "Last.fm réserve désormais track.search aux comptes Pro : souscrire Last.fm Pro "
+        "avec le compte propriétaire de la clé, ou ne plus utiliser Last.fm pour la recherche"
+    ),
 }
 
 

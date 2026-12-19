@@ -59,3 +59,10 @@ def test_empty_results_and_network_errors_never_print_the_request(monkeypatch, c
     assert check_lastfm.main([], httpx.MockTransport(broken)) == 0
     out = capsys.readouterr().out
     assert "ConnectError" in out and KEY not in out
+
+
+def test_pro_only_method_is_explained(monkeypatch, capsys):
+    message = "Pro Required - The owner of this API key must have an active Pro subscription"
+    code, out = run(monkeypatch, capsys, 403, {"error": 33, "message": message})
+    assert code == 0
+    assert "HTTP 403, erreur Last.fm 33" in out and "Last.fm Pro" in out
