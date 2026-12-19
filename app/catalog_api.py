@@ -402,6 +402,12 @@ async def search(key: str, payload: Search, db: Db):
                 "Spotify refuse l’accès au catalogue pour cette application. "
                 "Choisissez un autre fournisseur.",
             ) from error
+        if payload.provider == "lastfm" and error.response.status_code == 403:
+            raise HTTPException(
+                502,
+                "Last.fm refuse la recherche de titres avec cette clé API "
+                "(abonnement Pro requis ou clé invalide). Choisissez un autre fournisseur.",
+            ) from error
         raise HTTPException(502, "Fournisseur indisponible, réessayez plus tard.") from error
     except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError) as error:
         raise HTTPException(502, "Fournisseur indisponible, réessayez plus tard.") from error

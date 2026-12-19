@@ -195,6 +195,17 @@ def test_lastfm_missing_key_and_provider_errors_do_not_expose_secrets(db, client
     response = client.post(path, json={"provider": "lastfm", "title": "Song"}, headers=AUTH)
     assert response.status_code == 502 and "test-private-key" not in response.text
 
+    async def pro_only(*args, **kwargs):
+        request = httpx.Request(
+            "GET", "https://ws.audioscrobbler.com/2.0/?api_key=test-private-key"
+        )
+        raise httpx.HTTPStatusError("403", request=request, response=httpx.Response(403))
+
+    monkeypatch.setattr(providers, "fetch_json", pro_only)
+    response = client.post(path, json={"provider": "lastfm", "title": "Song"}, headers=AUTH)
+    assert response.status_code == 502 and "abonnement Pro" in response.json()["detail"]
+    assert "test-private-key" not in response.text
+
     # The existing providers are still independently usable.
     async def other(*args):
         return []
