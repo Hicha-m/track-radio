@@ -847,6 +847,8 @@
   "artwork.confidence": "Pochette temporaire · score de correspondance {score}/100 · {provider}",
   "ranking.updated": "Classement calculé au {time}",
   "ranking.stale": "Dernier classement calculé au {time} · actualisation en retard, nouvel essai automatique",
+  "ranking.pending": "{status} · actualisation en attente, nouvel essai automatique",
+  "ranking.retrying": "Classement momentanément indisponible · nouvel essai automatique…",
   "daily.open": "Daily du jour",
   "daily.scope": "Sélection du {date} · titres observés sur les 7 derniers jours · vidéos entières selon disponibilité",
   "playback.autoplay": "Enchaîner les morceaux automatiquement",

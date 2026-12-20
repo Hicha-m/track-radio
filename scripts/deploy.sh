@@ -32,6 +32,11 @@ if [[ -f compose.yaml ]]; then
   if compose config --services | grep -Fxq discovery; then
     workers+=(discovery)
   fi
+  # Capacity facts only (no data, no configuration): they explain slow deployments.
+  echo "[deploy] Host: $(nproc) CPU, load $(cut -d' ' -f1-3 /proc/loadavg)," \
+    "$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d/%d", a/1024, t/1024}' /proc/meminfo) MiB memory available."
+  compose exec -T api sh -c 'for f in /app/data/radio.db /app/data/radio.db-wal; do
+    [ -f "$f" ] && echo "[deploy] ${f##*/}: $(( $(stat -c %s "$f") / 1048576 )) MiB"; done' || true
   echo '[deploy] Stopping collection before the snapshot.'
   compose stop "${workers[@]}"
   # Deployments are serialized by the lock: any older snapshot is a leftover of an
@@ -39,9 +44,10 @@ if [[ -f compose.yaml ]]; then
   compose exec -T api sh -c 'rm -f /app/data/deploy-*.sqlite'
   snapshot="/app/data/deploy-$stamp.sqlite"
   echo '[deploy] Creating a consistent SQLite snapshot before migrations.'
+  # The full check has its own budget so that copy and check always fit in the timeout.
   if ! timeout --kill-after=30 900 \
     docker compose -f compose.yaml exec -T api python - /app/data/radio.db "$snapshot" \
-    < "$release/scripts/backup_sqlite.py"; then
+    --check-seconds 420 < "$release/scripts/backup_sqlite.py"; then
     echo 'SQLite snapshot failed or timed out: restarting collection, nothing deployed.' >&2
     compose exec -T api rm -f "$snapshot" || true
     compose start "${workers[@]}" || true

@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
     from app.database import SessionLocal, engine
     from app.models import Base, Play, Station
     from app.services.catalog import ensure_entry
+    from tests.browser_prepared import start
 
     Base.metadata.create_all(engine)
     with SessionLocal() as db:
@@ -41,6 +42,8 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                     )
                 )
         db.commit()
+    # The home ranking is prepared off the request path, as in production.
+    close_preparer = start(SessionLocal)
     with socket.socket() as available:
         available.bind(("127.0.0.1", 0))
         port = available.getsockname()[1]
@@ -90,7 +93,10 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                 admin.locator('[name="token"]').fill("browser-test-only")
                 admin.get_by_role("button", name="Ouvrir l’administration").click()
                 expect(admin.locator("#admin-workspace")).to_be_visible()
-                assert admin.request.get(base + "/api/admin/exclusions").json()["items"] == []
+                assert (
+                    admin.evaluate("fetch('/api/admin/exclusions').then(r => r.json())")["items"]
+                    == []
+                )
                 admin.locator(".sidebar nav").get_by_role("link", name="Classements").click()
                 expect(admin.locator(".podium-card")).to_have_count(2)
                 admin.locator(".podium-detail").filter(has_text="Global").click()
@@ -130,7 +136,9 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                 panel.get_by_role("button", name="Masquer pour tous", exact=True).click()
                 expect(panel.locator('[role="status"]')).to_have_text("Enregistrement indisponible")
                 expect(panel).to_be_visible()
-                assert not admin.request.get(base + "/api/admin/exclusions").json()["items"]
+                assert not admin.evaluate("fetch('/api/admin/exclusions').then(r => r.json())")[
+                    "items"
+                ]
                 admin.unroute("**/api/admin/exclusions")
                 panel.get_by_role("button", name="Masquer pour tous", exact=True).click()
                 expect(panel.locator('[role="status"]')).to_have_text("Filtre enregistré.")
@@ -140,13 +148,13 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                 # Expiring the session cannot silently turn a global action into a personal one.
                 panel.locator("input").first.fill("Global")
                 panel.locator("input").nth(1).fill("Artist")
-                csrf = admin.request.get(base + "/api/admin/session").json()["csrf_token"]
-                response = admin.request.post(
-                    base + "/api/admin/logout",
-                    data={},
-                    headers={"Origin": base, "X-CSRF-Token": csrf},
-                )
-                assert response.ok
+                # In the page: the session cookie is Secure, sent by the browser on localhost.
+                assert admin.evaluate("""async () => {
+                    const session = await fetch('/api/admin/session').then(r => r.json());
+                    const response = await fetch('/api/admin/logout', {method: 'POST',
+                        headers: {'X-CSRF-Token': session.csrf_token}});
+                    return response.ok;
+                }""")
                 panel.get_by_role("button", name="Masquer pour tous", exact=True).click()
                 expect(panel).to_be_visible()
                 expect(panel.locator('[role="status"]')).to_contain_text("Session administrateur")
@@ -222,4 +230,5 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
         finally:
             server.terminate()
             server.wait(timeout=10)
+            close_preparer()
     engine.dispose()

@@ -286,3 +286,48 @@ car le préparateur y tourne sur un autre cœur. Le gain attendu concerne le
 serveur de production, au disque plus lent, où des pics réguliers suivaient le
 cycle de 30 s ; il reste à vérifier sur place.
 
+
+## Dégradation signalée le 20 décembre 2026
+
+### Constat
+
+- Les déploiements de `6a5a10a` et `94dc2e2` ont échoué : la copie de la base
+  aboutissait (≈ 3 min 20 s), puis `PRAGMA quick_check` dépassait à lui seul la
+  limite de 15 minutes. Rien n’était déployé et la production restait sur
+  `9d40801`, dont le préparateur reconstruit les quatre périodes toutes les 30 s.
+- Le serveur était saturé : téléchargement des images passé de 30 s à 11 min,
+  classement 7 jours brut interrompu après plus de 20 s, `now-playing` à 6,3 s au
+  premier appel (104 ms de SQL), 204 ms ensuite.
+- Chaque modification de la blacklist rendait le classement préparé indisponible
+  (`503`, « Classement indisponible ») jusqu’à la republication suivante.
+
+### Mesure du préparateur
+
+Base de mesure (1,1 million de passages, 1,7 Go), processus seul :
+
+| Version | Durée | CPU | Écrit sur disque |
+| --- | ---: | ---: | ---: |
+| `9d40801` (production) | 2 min | 88 s | 3 044 Mo |
+| `6a5a10a` (cadences 30 s / 2 / 10 / 10 min) | 10 min | 13 s | 756 Mo |
+| Cadences 1 / 5 / 15 / 30 min | 10 min | 6 s | 422 Mo |
+
+Rapporté à 10 minutes, l’ancien préparateur demandait ≈ 0,7 cœur et ≈ 15 Go
+d’écriture, alors que le worker de production dispose de 0,5 CPU : il saturait
+le CPU et le disque du serveur, et donc l’API et les déploiements.
+
+### Corrections
+
+- Contrôle de la sauvegarde borné à 7 minutes ; au-delà, l’instantané n’est
+  accepté que si sa taille correspond à ses pages et si chaque table et index
+  s’ouvre. Durée maximale du job de déploiement portée à 60 minutes ; le journal
+  indique la capacité du serveur et la taille de la base avant la sauvegarde.
+- Cadences du préparateur : 1 min (24 h), 5 min (7 jours), 15 min (30 jours),
+  30 min (tout l’historique), et toujours aussitôt après un changement de
+  blacklist.
+- Après un changement de blacklist, la lecture applique les exclusions globales
+  en attendant la republication au lieu de répondre `503` (`pending`).
+- Un résultat lu est gardé en mémoire jusqu’à la publication suivante : les
+  rechargements suivants ne relisent pas les comptes.
+- L’accueil embarque le classement préparé de sa vue ; le navigateur l’affiche
+  sans attendre l’API, conserve le classement affiché en cas d’échec et réessaie
+  automatiquement (1 s à 30 s, `Retry-After` respecté).

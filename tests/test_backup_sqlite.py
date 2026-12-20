@@ -126,3 +126,41 @@ def test_deployment_stops_writers_before_the_bounded_snapshot():
     assert stop < snapshot
     assert "timeout --kill-after=30 900" in script[stop:snapshot]
     assert 'compose start "${workers[@]}"' in script[snapshot:]
+
+
+def test_check_beyond_its_budget_keeps_a_bounded_verification(tmp_path, capsys):
+    source_path = tmp_path / "radio.db"
+    target_path = tmp_path / "snapshot.db"
+    with sqlite3.connect(source_path) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        source.execute("CREATE TABLE plays (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+        source.execute("CREATE INDEX plays_title ON plays(title)")
+        source.executemany("INSERT INTO plays(title) VALUES (?)", [("x" * 200,)] * 50_000)
+
+    # A zero budget interrupts the full check at once: the deployment is not blocked.
+    assert backup(source_path, target_path, check_seconds=0) == 1
+
+    output = capsys.readouterr().out
+    assert "contrôle complet interrompu" in output
+    with sqlite3.connect(target_path) as snapshot:
+        assert snapshot.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert snapshot.execute("SELECT count(*) FROM plays").fetchone() == (50_000,)
+
+
+def test_bounded_verification_still_refuses_a_truncated_copy(tmp_path):
+    from scripts.backup_sqlite import verify
+
+    path = tmp_path / "snapshot.db"
+    with sqlite3.connect(path) as database:
+        database.execute("CREATE TABLE plays (title TEXT)")
+        database.executemany("INSERT INTO plays VALUES (?)", [("x" * 500,)] * 2000)
+    with open(path, "r+b") as handle:
+        handle.truncate(path.stat().st_size - 4096)
+    with sqlite3.connect(path) as database, pytest.raises(sqlite3.DatabaseError):
+        verify(database, path, 0)
+
+
+def test_deployment_gives_the_full_check_a_budget_within_the_timeout():
+    script = (Path(__file__).resolve().parents[1] / "scripts/deploy.sh").read_text()
+    assert "--check-seconds 420" in script
+    assert "timeout --kill-after=30 900" in script

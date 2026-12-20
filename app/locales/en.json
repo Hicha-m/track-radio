@@ -847,6 +847,8 @@
   "artwork.confidence": "Temporary artwork · match score {score}/100 · {provider}",
   "ranking.updated": "Ranking calculated at {time}",
   "ranking.stale": "Last ranking calculated at {time} · refresh delayed, retrying automatically",
+  "ranking.pending": "{status} · refresh pending, retrying automatically",
+  "ranking.retrying": "Chart temporarily unavailable · retrying automatically…",
   "daily.open": "Today’s daily",
   "daily.scope": "Selection for {date} · tracks observed over the past 7 days · full videos subject to availability",
   "playback.autoplay": "Play tracks in sequence automatically",

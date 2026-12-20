@@ -104,21 +104,64 @@ def prepared_top(
     station_id: int | None = None,
     station_ids: Annotated[str, Query(max_length=2000)] = "",
 ):
-    from app.services.prepared_rankings import read
     from app.services.station_selection import station_ids as parse_stations
 
     try:
         hidden, selected = canonical_exclusions(exclusions), parse_stations(station_ids)
     except ValueError:
         raise HTTPException(422, "Filtres de classement invalides.") from None
-    result = read(db, period, limit, hidden, station_id, selected)
+    result = prepared_snapshot(db, period, limit, hidden, station_id, selected)
     if result is None:
         return JSONResponse(
             {"status": "preparing"},
             status_code=503,
             headers={"Retry-After": "2", "Cache-Control": "no-store"},
         )
+    return result
+
+
+def prepared_snapshot(db, period, limit=20, hidden="", station_id=None, selected=()):
+    from app.services.prepared_rankings import read
+
+    result = read(db, period, limit, hidden, station_id, selected)
+    if result is None:
+        return None
     return {**result, "items": attach_metadata(db, result["items"])}
+
+
+def initial_chart(request: Request, db: Session, stations_list):
+    """The ranking a first visit shows, in the page itself: no wait for a second request.
+
+    Personal exclusions live in the browser, which then asks the API as before."""
+    from fastapi.encoders import jsonable_encoder
+
+    from app.services.station_selection import station_ids as parse_stations
+
+    params = request.query_params
+    days = params.get("days") if params.get("days") in ("1", "7", "30", "all") else "7"
+    try:
+        wanted = set(parse_stations(params.get("station_ids") or params.get("station_id") or ""))
+    except ValueError:
+        wanted = set()
+    selected = sorted(s.id for s in stations_list if s.id in wanted)
+    try:
+        snapshot = prepared_snapshot(
+            db,
+            days,
+            20,
+            "",
+            selected[0] if len(selected) == 1 else None,
+            tuple(selected) if len(selected) > 1 else (),
+        )
+    except (OperationalError, SQLAlchemyTimeoutError):
+        # The page never waits for the ranking: the browser will ask the API.
+        db.rollback()
+        snapshot = None
+    if snapshot is None:
+        return None
+    return jsonable_encoder(
+        {"days": days, "stations": [str(i) for i in selected], "snapshot": snapshot}
+    )
 
 
 @app.get("/health")
@@ -319,6 +362,7 @@ def dashboard(
             if path == "/recherche"
             else [],
             "asset_version": ASSET_VERSION,
+            "initial_chart": initial_chart(request, db, stations_list) if path == "/" else None,
         },
     )
 

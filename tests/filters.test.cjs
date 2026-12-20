@@ -4,7 +4,7 @@ const {readFileSync} = require('node:fs');
 const {runInNewContext} = require('node:vm');
 const source = readFileSync('app/static/filters.js', 'utf8');
 
-function create({authenticated = false, stored = [], request, fetch: fetchImpl} = {}) {
+function create({authenticated = false, stored = [], request, fetch: fetchImpl, session} = {}) {
   const storage = {'radio-hidden-tracks-v1': JSON.stringify(stored)};
   const events = [];
   const listeners = {};
@@ -21,6 +21,7 @@ function create({authenticated = false, stored = [], request, fetch: fetchImpl} 
     window, document: {querySelectorAll: () => [], addEventListener: () => {}},
     localStorage: {getItem: key => storage[key], setItem: (key, value) => { storage[key] = value; }},
     URLSearchParams, DOMException, Event,
+    ...(session ? {sessionStorage: {getItem: key => session[key] ?? null, setItem: (key, value) => { session[key] = value; }}} : {}),
     fetch: fetchImpl || (async () => ({ok: true, json: async () => ({revision: 'initial'})})),
   });
   return {filters: window.MusicFilters, storage, events, clears: () => clears,
@@ -130,4 +131,24 @@ test('fresh server-filtered reads do not wait for revision; caches wait until it
   assert.equal(browser.filters.ready(), true);
   assert.equal(browser.clears(), 1);
   assert.ok(!browser.events.includes('radio:filterschange'));
+});
+
+test('a reload reuses the tab revision and invalidates caches only when it changed', async () => {
+  const known = 'a'.repeat(64);
+  const unchanged = {'radio-blacklist-revision-v1': known};
+  const same = create({session: unchanged, fetch: async () => ({ok: true, json: async () => ({revision: known})})});
+  // Cached results can be shown at once, before the check answers.
+  assert.equal(same.filters.ready(), true);
+  await same.filters.refresh();
+  assert.equal(same.clears(), 0);
+  assert.ok(!same.events.includes('radio:filterschange'));
+  const updated = 'b'.repeat(64);
+  const moved = {'radio-blacklist-revision-v1': known};
+  const changed = create({session: moved, fetch: async () => ({ok: true, json: async () => ({revision: updated})})});
+  await changed.filters.refresh();
+  assert.equal(changed.clears(), 1);
+  assert.ok(changed.events.includes('radio:filterschange'));
+  assert.equal(moved['radio-blacklist-revision-v1'], updated);
+  const invalid = create({session: {'radio-blacklist-revision-v1': '<script>'}});
+  assert.equal(invalid.filters.ready(), false);
 });
