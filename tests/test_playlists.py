@@ -287,7 +287,10 @@ def test_daily_reuses_checked_videos_and_filters_before_selection(db, client, hi
         )
     )
     db.commit()
-    assert client.get("/api/playlists/daily", params=params, headers=auth).status_code == 503
+    # Still served before the next preparation, already without the blacklisted title.
+    pending = client.get("/api/playlists/daily", params=params, headers=auth)
+    assert pending.status_code == 200
+    assert all(r["track_id"] != keys[0] for r in pending.json()["items"])
     refresh(factory, now + timedelta(seconds=1))
     visible = client.get("/api/playlists/daily", params=params, headers=auth).json()["items"]
     assert all(r["track_id"] != keys[0] for r in visible)

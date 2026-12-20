@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -29,8 +31,9 @@ from app.models import Play, PlayCount, RankingCount, RankingState
 from app.services.exclusions import exclusion_conditions, global_revision, personal_conditions
 
 PERIODS = {"1": 1, "7": 7, "30": 30, "all": None}
-# Seconds between refreshes: long windows barely move between two passes.
-INTERVALS = {"1": 30, "7": 120, "30": 600, "all": 600}
+# Seconds between refreshes: long windows barely move between two passes, and each
+# pass stages every count of its window (the 7-day default view: about 150 000 rows).
+INTERVALS = {"1": 60, "7": 300, "30": 900, "all": 1800}
 # Beyond this many changed rows, build a new generation instead of one long write.
 REBUILD_ABOVE = 20000
 POLL_SECONDS = 5
@@ -270,29 +273,27 @@ def refresh_due(factory, now=None):
     return periods
 
 
-def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=None):
-    revision = global_revision(db)
+def _ranked(db, period, limit, exclusions, station_id, station_ids, blacklist):
+    """Top rows of the published generation, with the visitor's exclusions applied."""
     model = RankingCount
+    sqlite = db.get_bind().dialect.name == "sqlite"
     artist, title = func.min(model.artist).label("artist"), func.min(model.title).label("title")
     total = func.sum(model.plays).label("plays")
+    # The blacklist was applied while preparing. Only when it changed since then is it
+    # checked again here (one Python function per prepared row), until the preparer,
+    # woken by that change, publishes views prepared under the new blacklist.
+    hidden = (
+        exclusion_conditions(exclusions, sqlite, artist=model.artist, title=model.title)
+        if blacklist
+        else personal_conditions(exclusions, sqlite, artist=model.artist, title=model.title)
+    )
     grouped = (
         select(artist, title, total)
         .join(
             RankingState,
             (model.period == RankingState.period) & (model.generation == RankingState.generation),
         )
-        .where(
-            model.period == period,
-            # The blacklist was applied while preparing; the revision check below
-            # refuses any generation prepared under another blacklist. Re-checking it
-            # here ran a Python function on every prepared row of every request.
-            *personal_conditions(
-                exclusions,
-                db.get_bind().dialect.name == "sqlite",
-                artist=model.artist,
-                title=model.title,
-            ),
-        )
+        .where(model.period == period, *hidden)
     )
     if not station_id and not station_ids:
         grouped = grouped.where(model.station_id == 0)
@@ -310,35 +311,85 @@ def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=
         .limit(limit)
         .subquery()
     )
-    rows = db.execute(
+    # One statement: the state and the rows it describes come from the same snapshot.
+    return db.execute(
         select(
+            RankingState.generation,
             RankingState.calculated_at,
+            RankingState.exclusion_revision,
             grouped.c.artist,
             grouped.c.title,
             grouped.c.plays,
         )
         .select_from(RankingState)
         .outerjoin(grouped, true())
-        .where(
-            RankingState.period == period,
-            RankingState.exclusion_revision == revision,
-        )
+        .where(RankingState.period == period)
     ).all()
-    if not rows or global_revision(db) != revision:
+
+
+# Published views change only when the preparer publishes (every 30 s at most): every
+# visitor polling the same view reuses one result until then.
+_results = OrderedDict()
+_results_lock = Lock()
+RESULTS_KEPT = 256
+
+
+def _state_key(db, period, revision):
+    state = db.execute(
+        select(
+            RankingState.generation, RankingState.calculated_at, RankingState.exclusion_revision
+        ).where(RankingState.period == period)
+    ).first()
+    return None if state is None else (*state, revision)
+
+
+def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=None):
+    revision = global_revision(db)
+    state = _state_key(db, period, revision)
+    if state is None:
         return None
-    cutoff = rows[0].calculated_at.replace(tzinfo=UTC)
+    request = (db.get_bind(), period, limit, exclusions, station_id, tuple(station_ids))
+    with _results_lock:
+        cached = _results.get(request)
+        if cached and cached[0] == state:
+            _results.move_to_end(request)
+    if not cached or cached[0] != state:
+        blacklist = state[2] != revision
+        rows = _ranked(db, period, limit, exclusions, station_id, station_ids, blacklist)
+        if not rows:
+            return None
+        first = rows[0]
+        current = global_revision(db)
+        if not blacklist and (first.exclusion_revision != current or revision != current):
+            # The blacklist changed meanwhile: never show a title it now hides.
+            rows = _ranked(db, period, limit, exclusions, station_id, station_ids, True)
+            if not rows:
+                return None
+            first, revision = rows[0], current
+        items = tuple((r.artist, r.title, r.plays) for r in rows if r.plays is not None)
+        state = (first.generation, first.calculated_at, first.exclusion_revision, revision)
+        cached = (state, items)
+        with _results_lock:
+            _results[request] = cached
+            _results.move_to_end(request)
+            while len(_results) > RESULTS_KEPT:
+                _results.popitem(last=False)
+    (_generation, calculated_at, prepared_under, current), items = cached
+    cutoff = calculated_at.replace(tzinfo=UTC)
     days = PERIODS[period]
+    age = ((now or datetime.now(UTC)) - cutoff).total_seconds()
     return {
         "calculated_at": cutoff,
         "since": cutoff - timedelta(days=days) if days else None,
         "until": cutoff,
-        "stale": ((now or datetime.now(UTC)) - cutoff).total_seconds() > stale_after(period),
+        # Views awaiting preparation under a new blacklist are complete for hiding
+        # but may still miss a title just restored: they are announced as pending.
+        "stale": age > stale_after(period) or prepared_under != current,
+        # A title just restored to the blacklist's visible set appears with the next
+        # publication, which the change has already triggered: ask again shortly.
+        "pending": prepared_under != current,
         "stale_after": stale_after(period),
-        "items": [
-            {"artist": r.artist, "title": r.title, "plays": r.plays}
-            for r in rows
-            if r.plays is not None
-        ],
+        "items": [{"artist": a, "title": t, "plays": n} for a, t, n in items],
     }
 
 

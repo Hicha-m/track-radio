@@ -2,10 +2,17 @@
 window.MusicFilters = (() => {
   let hidden = [];
   let dialog;
-  let revision = null;
   let checking;
   let generation = 0;
   const storageKey = 'radio-hidden-tracks-v1';
+  // The last blacklist revision seen in this tab: a reload can show cached results at
+  // once, before the check below confirms that the blacklist did not change meanwhile.
+  const revisionKey = 'radio-blacklist-revision-v1';
+  let revision = null;
+  try {
+    const stored = sessionStorage.getItem(revisionKey);
+    if (typeof stored === 'string' && /^[0-9a-f]{64}$/.test(stored)) revision = stored;
+  } catch (_) { /* Without storage the first check sets the revision. */ }
   const normalize = value => (value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase().replaceAll('’', "'").trim();
   const same = (a, b) => normalize(a.artist) === normalize(b.artist) && normalize(a.title) === normalize(b.title);
   const admin = () => !!window.RadioAdmin?.authenticated();
@@ -35,6 +42,7 @@ window.MusicFilters = (() => {
     if (typeof value !== 'string' || value === revision) return;
     const initial = revision === null && initializing;
     revision = value;
+    try { sessionStorage.setItem(revisionKey, value); } catch (_) { /* Optional. */ }
     if (initial) { window.RadioCache.clear(); labels(); return; }
     changed();
     window.dispatchEvent(new Event('radio:globalfilterschange'));
@@ -201,5 +209,5 @@ window.MusicFilters = (() => {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
   window.setInterval(() => { if (!document.hidden) check(); }, 30000);
   labels();
-  return {apply, hide, promotePersonal, exports, refresh, fetch: filteredFetch, live: (url, options) => filteredFetch(url, options, false), ready: () => revision !== null, key: () => `${revision}:${JSON.stringify(hidden)}`};
+  return {apply, hide, promotePersonal, exports, refresh, fetch: filteredFetch, live: (url, options) => filteredFetch(url, options, false), ready: () => revision !== null, personal: () => hidden.length > 0, key: () => `${revision}:${JSON.stringify(hidden)}`};
 })();

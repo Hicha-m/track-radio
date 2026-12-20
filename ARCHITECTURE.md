@@ -216,7 +216,8 @@ Sources : [modèles](app/models.py), [base](app/database.py), [migrations](migra
 
 | Cache existant | Portée | Limite et expiration dans le code |
 | --- | --- | --- |
-| Classements courants préparés | SQLite, partagés entre API et worker | Mis à jour par différence ; 30 s (24 h), 2 min (7 j), 10 min (30 j, tout) et aussitôt après un changement de blacklist ; heure et révision d’exclusions vérifiées |
+| Classements courants préparés | SQLite, partagés entre API et worker | Mis à jour par différence ; 1 min (24 h), 5 min (7 j), 15 min (30 j), 30 min (tout) et aussitôt après un changement de blacklist ; heure et révision d’exclusions vérifiées |
+| Résultat d’un classement préparé | Mémoire du processus API | 256 entrées ; réutilisé tant que la période n’est pas republiée et que la révision de blacklist ne change pas |
 | Classement particulier `cached_top` | Mémoire du processus API | 64 entrées ; 30 s par défaut, paramétrables |
 | Statistiques détaillées | Mémoire du processus API | 64 entrées ; 30 s |
 | Exploration | Mémoire du processus API | 32 entrées ; 3 s |
@@ -354,6 +355,15 @@ apparus ou disparus, avec l’état de la période, dans une seule transaction
 d’écriture. Une différence de plus de 20 000 lignes ou une première préparation
 construit une nouvelle génération à part, publiée ensuite atomiquement. Une
 réponse est signalée en retard (`stale`) au-delà de deux cadences, au moins 60 s.
+
+Si la blacklist change avant la republication, le lecteur applique aussitôt les
+exclusions globales à la lecture au lieu de répondre `503` : la réponse porte
+`pending` et le navigateur réessaie rapidement jusqu’à la version préparée. Le
+résultat d’une vue (période, radios, exclusions personnelles, limite) est gardé
+en mémoire jusqu’à la publication suivante. La page d’accueil embarque le
+classement préparé de sa vue (période et radios de l’adresse, sans exclusion
+personnelle) pour l’afficher sans attendre l’API ; en cas d’échec d’actualisation,
+le classement affiché reste en place et un nouvel essai automatique suit.
 
 Le navigateur charge un bundle ordonné et différé. La session administrateur et la vérification de révision ne
 bloquent plus les lectures publiques fraîches, filtrées côté serveur. Les caches

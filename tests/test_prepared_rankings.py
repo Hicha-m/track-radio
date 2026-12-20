@@ -107,7 +107,11 @@ def test_visibility_invalidation_empty_and_stale_response(db, client, history, a
         )
     )
     db.commit()
-    assert client.get("/api/stats/prepared", params=params, headers=headers).status_code == 503
+    # Until the preparer catches up, the published view stays available with the new
+    # blacklist applied at read: the ranking never disappears behind a 503.
+    pending = client.get("/api/stats/prepared", params=params, headers=headers)
+    assert pending.status_code == 200
+    assert pending.json()["items"] == [] and pending.json()["stale"]
     refresh(factory(db), NOW)
     response = client.get("/api/stats/prepared", params=params, headers=headers)
     assert response.status_code == 200 and response.json()["items"] == []
@@ -322,3 +326,65 @@ def test_staleness_follows_the_period_cadence(db, history, period):
     fresh = read(db, period, 5, now=NOW + timedelta(seconds=limit))
     late = read(db, period, 5, now=NOW + timedelta(seconds=limit + 1))
     assert not fresh["stale"] and late["stale"] and fresh["stale_after"] == limit
+
+
+def test_blacklist_change_is_applied_at_read_until_prepared(db, history):
+    refresh(factory(db), NOW)
+    before = read(db, "all", 100, now=NOW)
+    hidden = before["items"][0]
+    artist, title = normalized_pair(hidden["artist"], hidden["title"])
+    db.add(
+        GlobalExclusion(
+            id=exclusion_id(artist, title),
+            artist=artist,
+            title=title,
+            artist_normalized=artist,
+            title_normalized=title,
+        )
+    )
+    db.commit()
+    pending = read(db, "all", 100, now=NOW)
+    assert pending["stale"] and pending["pending"] and not before["pending"]
+    assert pending["calculated_at"] == before["calculated_at"]
+    assert pending["items"] == [
+        t
+        for t in before["items"]
+        if (t["artist"], t["title"]) != (hidden["artist"], hidden["title"])
+    ]
+    refresh(factory(db), NOW)
+    prepared = read(db, "all", 100, now=NOW)
+    assert not prepared["stale"] and not prepared["pending"]
+    assert prepared["items"] == pending["items"]
+
+
+def test_repeated_reads_reuse_the_published_result_until_the_next_publication(db, history):
+    refresh(factory(db), NOW)
+    statements = []
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    first = read(db, "7", 20, now=NOW)
+    event.listen(db.get_bind(), "before_cursor_execute", capture)
+    try:
+        assert read(db, "7", 20, now=NOW) == first
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture)
+    # Only the state and the blacklist revision were read again, not the counts.
+    assert not any("ranking_counts" in sql for sql in statements)
+    db.add(
+        Play(
+            station_id=history[0].id,
+            artist="Artist",
+            title="Fresh",
+            detected_at=NOW + timedelta(seconds=10),
+            last_seen_at=NOW + timedelta(seconds=10),
+            source="json",
+            raw_metadata="fresh",
+        )
+    )
+    db.commit()
+    refresh(factory(db), NOW + timedelta(seconds=30))
+    later = read(db, "7", 20, now=NOW + timedelta(seconds=30))
+    assert later["calculated_at"] == NOW + timedelta(seconds=30)
+    assert any(t["title"] == "Fresh" for t in later["items"])

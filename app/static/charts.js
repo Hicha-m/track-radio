@@ -24,6 +24,11 @@ let pending, retryTimer;
 let chartVersion = 0;
 let renderedChart = null;
 let chartScope = {};
+let failures = 0, pendingPolls = 0;
+let shownView = null, shownStatus = '';
+// The page itself carries the ranking of a first visit: shown without another request.
+let initialChart = null;
+try { initialChart = JSON.parse(document.querySelector('#chart-initial')?.textContent || 'null'); } catch (_) { initialChart = null; }
 
 function node(tag, text = '', className = '') {
   const result = document.createElement(tag);
@@ -125,44 +130,71 @@ async function loadChart(force = false) {
     button.setAttribute('aria-pressed', String(active));
   });
   const cacheKey = `chart:${selectedIds().join(',')}:${days}:${window.MusicFilters.key()}`;
+  // What is on screen, whatever the blacklist revision: a changed revision reloads anyway.
+  const view = `${selectedIds().join(',')}:${days}:${window.MusicFilters.key().replace(/^[^:]*:/, '')}`;
+  const show = snapshot => {
+    failures = 0;
+    chartScope = {...chartScope, until: snapshot.until};
+    if (snapshot.since) chartScope.since = snapshot.since; else delete chartScope.since;
+    setScope(chartScope);
+    if (window.MusicFilters.ready()) window.RadioCache.put(cacheKey, {items: snapshot.items, scope: {...chartScope}, calculated_at: snapshot.calculated_at, stale_after: snapshot.stale_after});
+    renderChart(snapshot.items);
+    shownView = view;
+    shownStatus = status.textContent = window.RadioI18n.t(snapshot.stale ? 'ranking.stale' : 'ranking.updated', {time: new Date(snapshot.calculated_at).toLocaleString(window.RadioI18n?.locale || 'fr-FR')});
+    // Prepared under a previous blacklist: the next publication follows within seconds.
+    pendingPolls = snapshot.pending ? pendingPolls + 1 : 0;
+    if (snapshot.pending) retryTimer = setTimeout(() => loadChart(true), Math.min(30000, 1000 * 2 ** Math.min(pendingPolls - 1, 5)));
+  };
+  const embedded = initialChart;
+  initialChart = null;
+  if (embedded?.snapshot && embedded.days === days && embedded.stations.join(',') === selectedIds().join(',') && !window.MusicFilters.personal()) {
+    show(embedded.snapshot);
+    list.setAttribute('aria-busy', 'false');
+    return;
+  }
   const cached = window.MusicFilters.ready() ? window.RadioCache.get(cacheKey) : null;
   if (cached) {
     setScope(cached.data.scope || chartScope);
     renderChart(cached.data.items || cached.data);
-    status.textContent = datedStatus(cached.data.calculated_at || new Date(cached.time).toISOString(), cached.data.stale_after);
-
+    shownView = view;
+    shownStatus = status.textContent = datedStatus(cached.data.calculated_at || new Date(cached.time).toISOString(), cached.data.stale_after);
   }
   list.setAttribute('aria-busy', 'true');
-  if (!cached) status.textContent = window.RadioI18n.t("ui.92b44edc9279");
+  if (!cached) status.textContent = window.RadioI18n.t(shownView === view ? "ui.92b44edc9279" : "ui.e99216f56f83");
   try {
     const preparedParams = new URLSearchParams(params); preparedParams.delete('since'); preparedParams.set('period', days);
     const response = await window.MusicFilters.live(`/api/stats/prepared?${preparedParams}`, {signal: pending.signal, cache: 'no-store'});
     if (!response.ok) {
-      if (response.status === 503 && version === chartVersion) retryTimer = setTimeout(() => loadChart(true), 2000);
-      throw new Error(window.RadioI18n.t("ui.1855e03b96c6"));
+      const error = new Error(window.RadioI18n.t("ui.1855e03b96c6"));
+      // Busy or preparing: wait as asked, then try again; a refused filter is final.
+      error.retry = response.status === 429 || response.status >= 500;
+      error.after = Number(response.headers?.get?.('Retry-After')) || 0;
+      throw error;
     }
     const snapshot = await response.json();
-    const data = snapshot.items;
-    if (version === chartVersion) {
-      chartScope = {...chartScope, until: snapshot.until};
-      if (snapshot.since) chartScope.since = snapshot.since; else delete chartScope.since;
-      setScope(chartScope);
-      window.RadioCache.put(cacheKey, {items: data, scope: {...chartScope}, calculated_at: snapshot.calculated_at, stale_after: snapshot.stale_after});
-      renderChart(data);
-      status.textContent = window.RadioI18n.t(snapshot.stale ? 'ranking.stale' : 'ranking.updated', {time: new Date(snapshot.calculated_at).toLocaleString(window.RadioI18n?.locale || 'fr-FR')});
-    }
+    if (version === chartVersion) show(snapshot);
   } catch (error) {
-    if (error.name !== 'AbortError' && version === chartVersion) {
-      status.textContent = `${error.message}${cached ? window.RadioI18n.t("ui.5e11c8bfaea3") : ''}`;
-      if (cached) { status.textContent = `${datedStatus(cached.data.calculated_at || new Date(cached.time).toISOString(), cached.data.stale_after)} · ${error.message}`; return; }
-      renderedChart = null;
-      podium.replaceChildren();
-      list.replaceChildren();
-      const retry = node('button', window.RadioI18n.t("ui.af273d956b5b"), 'text-button');
-      retry.type = 'button';
-      retry.addEventListener('click', () => loadChart(true));
-      list.append(retry);
+    if (error.name === 'AbortError' || version !== chartVersion) return;
+    failures++;
+    if (error.retry !== false) {
+      const delay = Math.min(30000, Math.max(error.after * 1000 || 0, 2000 * 2 ** Math.min(failures - 1, 4)));
+      retryTimer = setTimeout(() => loadChart(true), delay);
     }
+    if (shownView === view && error.retry !== false) {
+      // Keep this view on screen: a passing failure is not worth an alarming message.
+      status.textContent = window.RadioI18n.t('ranking.pending', {status: shownStatus});
+      return;
+    }
+    // Never leave another period or selection on screen as if it were this one.
+    renderedChart = shownView = null;
+    podium.replaceChildren();
+    list.replaceChildren();
+    status.textContent = error.retry === false ? error.message : window.RadioI18n.t('ranking.retrying');
+    if (error.retry !== false && failures < 3) return;
+    const retry = node('button', window.RadioI18n.t("ui.af273d956b5b"), 'text-button');
+    retry.type = 'button';
+    retry.addEventListener('click', () => loadChart(true));
+    list.replaceChildren(retry);
   } finally {
     if (version === chartVersion) list.setAttribute('aria-busy', 'false');
   }
