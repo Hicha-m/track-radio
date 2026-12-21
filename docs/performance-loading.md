@@ -465,3 +465,34 @@ le début ; les autres écritures, qui attendent au plus 5 s, échouaient. La pa
 lit désormais tout dans un instantané sans verrou, puis n’ajoute sous le verrou
 que les entrées journalisées entre-temps avant d’écrire (test : aucune lecture de
 `plays` sous le verrou, passage inséré entre les deux phases bien compté).
+
+### Production après 721bc29 (21 décembre, 06:15)
+
+Déploiement « healthy » : recherche YouTube, collecte, observation de la collecte
+et découverte de médias vérifiées. Diagnostic : vues 24 h et 7 j à jour, 30 j
+(383 s) et tout l’historique (1 062 s) dans leur cadence, blacklist enregistrée,
+aucun recomptage ni ligne orpheline. Échantillon public de 8 minutes (37 passages
+sur 5 adresses, 185 requêtes, aucune erreur) :
+
+| Adresse | p50 | p95 | max |
+| --- | ---: | ---: | ---: |
+| `/?days=7` | 499 ms | 1 999 ms | 10 669 ms |
+| `/api/stats/prepared?period=7` | 404 ms | 2 802 ms | 6 746 ms |
+| `/api/stations/now-playing` | 501 ms | 2 404 ms | 4 753 ms |
+| `/api/exclusions/revision` | 104 ms | 624 ms | 1 920 ms |
+| `/api/version` | 100 ms | 296 ms | 688 ms |
+
+Au départ : accueil à 27 s, `/api/version` sans réponse en 60 s, classements 30 j
+et tout l’historique en `503`, collecteur arrêté de fait.
+
+Limites restantes, hors du code de ce lot :
+
+- le serveur (1/8 de cœur garanti, 951 Mio partagés avec d’autres services, swap
+  utilisé) reste la contrainte : une passe du préparateur y dure 20 à 140 s et le
+  conteneur du collecteur atteint son quota CPU ; les vues restent dans leur
+  cadence, mais l’API, en partie en swap, a des pointes de plusieurs secondes ;
+- chaque déploiement dure environ 45 minutes, dont une vingtaine pendant
+  lesquelles la sauvegarde complète de la base (copie puis contrôle d’intégrité
+  borné à 7 minutes) sature le disque et rend le site lent ou indisponible ;
+- les routes d’administration asynchrones du catalogue exécutent encore leurs
+  requêtes SQL sur la boucle d’événements (usage rare, réservé à l’admin).
