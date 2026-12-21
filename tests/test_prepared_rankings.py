@@ -171,9 +171,8 @@ def test_recount_failure_leaves_published_views_intact(db, history, monkeypatch)
         return original(*args)
 
     monkeypatch.setattr(prepared_rankings, "raw_counts", fail_after_one_period)
-    # Forget the journal position: every period has to be counted again.
-    db.execute(update(RankingState).values(change_id=None))
-    db.commit()
+    # Every period has to be counted again.
+    monkeypatch.setattr(prepared_rankings, "_incremental", lambda *args: False)
     with pytest.raises(RuntimeError):
         refresh(factory(db), NOW + timedelta(seconds=30))
     assert read(db, "7", 20, now=NOW)["items"] == previous["items"]
@@ -542,3 +541,31 @@ def test_repeated_reads_reuse_the_published_result_until_the_next_publication(db
     later = read(db, "7", 20, now=NOW + timedelta(seconds=30))
     assert later["calculated_at"] == NOW + timedelta(seconds=30)
     assert any(t["title"] == "Fresh" for t in later["items"])
+
+
+def test_views_published_before_the_journal_start_from_its_beginning(db, history):
+    """Migration 0021 leaves views without position: no recount, which a small
+    server cannot afford for long periods, but every journaled change applies."""
+    refresh(factory(db), NOW)
+    generations = set(db.execute(select(RankingState.period, RankingState.generation)))
+    db.execute(update(RankingState).values(change_id=None))
+    db.execute(delete(RankingChange))
+    db.commit()
+    first = db.scalar(select(Play).order_by(Play.id))
+    db.execute(update(Play).where(Play.id == first.id).values(title="Corrected"))
+    db.add(
+        Play(
+            station_id=history[0].id,
+            artist="Artist",
+            title="Late",
+            detected_at=NOW - timedelta(hours=2),
+            last_seen_at=NOW,
+            source="json",
+            raw_metadata="late",
+        )
+    )
+    db.commit()
+    later = NOW + timedelta(minutes=3)
+    assert refresh(factory(db), later) == []
+    assert set(db.execute(select(RankingState.period, RankingState.generation))) == generations
+    assert snapshot(db, later) == expected(db, later)

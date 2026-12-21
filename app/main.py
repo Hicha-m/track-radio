@@ -1,7 +1,9 @@
 import hashlib
 import os
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
 from urllib.parse import quote
 
@@ -120,13 +122,36 @@ def prepared_top(
     return result
 
 
+_served = OrderedDict()
+_served_lock = Lock()
+
+
 def prepared_snapshot(db, period, limit=20, hidden="", station_id=None, selected=()):
+    """The prepared view with its catalogue data; the last one served if SQL is too slow.
+
+    On a saturated server an interrupted read would otherwise answer 503 and the page
+    show « Classement indisponible »; the previous view, flagged stale, is better."""
     from app.services.prepared_rankings import read
 
-    result = read(db, period, limit, hidden, station_id, selected)
-    if result is None:
-        return None
-    return {**result, "items": attach_metadata(db, result["items"])}
+    key = (period, limit, hidden, station_id, tuple(selected))
+    try:
+        result = read(db, period, limit, hidden, station_id, selected)
+        if result is None:
+            return None
+        response = {**result, "items": attach_metadata(db, result["items"])}
+    except (OperationalError, SQLAlchemyTimeoutError):
+        db.rollback()
+        with _served_lock:
+            previous = _served.get(key)
+        if previous is None:
+            raise
+        return {**previous, "stale": True}
+    with _served_lock:
+        _served[key] = response
+        _served.move_to_end(key)
+        while len(_served) > 256:
+            _served.popitem(last=False)
+    return response
 
 
 def initial_chart(request: Request, db: Session, stations_list):
