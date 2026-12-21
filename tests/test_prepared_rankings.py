@@ -16,6 +16,7 @@ from app.models import (
 from app.services.exclusions import canonical_exclusions, exclusion_id, normalized_pair
 from app.services.prepared_rankings import PERIODS, read, refresh
 from app.services.stats import cached_top
+from app.services.track_identity import identity
 
 NOW = datetime(2026, 11, 10, 12, 23, 17, tzinfo=UTC)
 
@@ -297,9 +298,8 @@ def test_corrections_and_blacklist_changes_match_a_full_rebuild(db, history):
     db.commit()
     refresh(factory(db), later)
     assert snapshot(db, later) == expected(db, later)
-    # The blacklist changed: every period was counted again, the old rows removed.
-    assert len(set(db.scalars(select(RankingCount.generation).distinct()))) == 1
-    assert generation not in set(db.scalars(select(RankingCount.generation).distinct()))
+    # The blacklist change was applied to the titles it hides, without recounting.
+    assert set(db.scalars(select(RankingCount.generation).distinct())) == {generation}
     # A rebuild from scratch gives exactly the same views.
     incremental = snapshot(db, later)
     db.execute(delete(RankingCount))
@@ -421,13 +421,21 @@ def test_a_long_interruption_recounts_the_windows(db, history):
     assert snapshot(db, later) == expected(db, later)
 
 
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", range(6))
 def test_random_changes_applied_incrementally_match_a_full_count(db, history, seed):
     import random
 
     rng = random.Random(seed)
     stations = [s.id for s in history]
-    titles = [("Artist", "Song"), ("ARTIST", "Song"), (None, "Song"), ("Other", "Hit")]
+    titles = [
+        ("Artist", "Song"),
+        ("ARTIST", "Song"),
+        (None, "Song"),
+        ("Other", "Hit"),
+        ("L’Artiste", "C'est l’été"),
+        ("l'artiste", "C’est l'été"),
+        ("Café", "Été  Indien"),
+    ]
     moment = NOW
     refresh(factory(db), moment)
     for _ in range(25):
@@ -458,12 +466,29 @@ def test_random_changes_applied_incrementally_match_a_full_count(db, history, se
                     .values(
                         artist=artist,
                         title=title,
-                        track_id=None if rng.random() < 0.3 else f"id-{title}",
+                        # As admin corrections do; None stands for legacy plays.
+                        track_id=None if rng.random() < 0.1 else identity(artist, title),
                         detected_at=moment - timedelta(hours=rng.randint(0, 900)),
                     )
                 )
             else:
                 db.execute(delete(Play).where(Play.id == rng.choice(ids)))
+        # Hide or restore titles, apostrophe and spacing variants included.
+        if rng.random() < 0.4:
+            artist, title = normalized_pair(*rng.choice(titles))
+            key = exclusion_id(artist, title)
+            if db.get(GlobalExclusion, key):
+                db.execute(delete(GlobalExclusion).where(GlobalExclusion.id == key))
+            else:
+                db.add(
+                    GlobalExclusion(
+                        id=key,
+                        artist=artist,
+                        title=title,
+                        artist_normalized=artist,
+                        title_normalized=title,
+                    )
+                )
         db.commit()
         refresh(factory(db), moment)
         assert snapshot(db, moment) == expected(db, moment)
@@ -568,4 +593,98 @@ def test_views_published_before_the_journal_start_from_its_beginning(db, history
     later = NOW + timedelta(minutes=3)
     assert refresh(factory(db), later) == []
     assert set(db.execute(select(RankingState.period, RankingState.generation))) == generations
+    assert snapshot(db, later) == expected(db, later)
+
+
+def hide(db, artist, title):
+    artist, title = normalized_pair(artist, title)
+    db.add(
+        GlobalExclusion(
+            id=exclusion_id(artist, title),
+            artist=artist,
+            title=title,
+            artist_normalized=artist,
+            title_normalized=title,
+        )
+    )
+    db.commit()
+
+
+def test_hiding_and_restoring_a_title_touch_only_its_rows(db, history):
+    db.add(
+        Play(
+            station_id=history[0].id,
+            artist="L’Artiste",
+            title="C'est l’été",
+            detected_at=NOW - timedelta(hours=3),
+            last_seen_at=NOW,
+            source="json",
+            raw_metadata="variant",
+        )
+    )
+    db.commit()
+    refresh(factory(db), NOW)
+    generations = set(db.execute(select(RankingState.period, RankingState.generation)))
+    statements = []
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    hide(db, "l'artiste", "c’est l'été")
+    later = NOW + timedelta(minutes=1)
+    event.listen(db.get_bind(), "before_cursor_execute", capture)
+    try:
+        assert refresh(factory(db), later) == []
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture)
+    assert snapshot(db, later) == expected(db, later)
+    assert all("été" not in t["title"] for t in read(db, "all", 100, now=later)["items"])
+    # No pass over the history: plays are read by time window only.
+    assert not any("FROM plays" in sql and "detected_at >=" not in sql for sql in statements)
+    db.execute(delete(GlobalExclusion))
+    db.commit()
+    restored = NOW + timedelta(minutes=2)
+    assert refresh(factory(db), restored) == []
+    assert snapshot(db, restored) == expected(db, restored)
+    assert any("été" in t["title"] for t in read(db, "all", 100, now=restored)["items"])
+    assert set(db.execute(select(RankingState.period, RankingState.generation))) == generations
+
+
+def test_restoring_with_anonymous_plays_recounts_exactly(db, history):
+    db.execute(update(Play).where(Play.id % 2 == 0).values(track_id=None))
+    db.commit()
+    hide(db, "Artist", "Song")
+    refresh(factory(db), NOW)
+    db.execute(delete(GlobalExclusion))
+    db.commit()
+    later = NOW + timedelta(minutes=1)
+    # Plays without identity cannot be found by it: those periods are recounted.
+    assert refresh(factory(db), later) == list(PERIODS)
+    assert snapshot(db, later) == expected(db, later)
+
+
+def test_blacklist_titles_are_found_before_taking_the_write_lock(db, history, monkeypatch):
+    """On a small server, normalizing every prepared title takes seconds: the
+    collector, waiting for the lock at most 5 s, must not wait for it."""
+    from app.services import prepared_rankings
+
+    refresh(factory(db), NOW)
+    locked = []
+    under_lock = []
+    original_lock, original_hidden_keys = prepared_rankings._lock, prepared_rankings._hidden_keys
+
+    def lock(db):
+        locked.append(True)
+        return original_lock(db)
+
+    def hidden_keys(*args):
+        under_lock.append(bool(locked))
+        return original_hidden_keys(*args)
+
+    monkeypatch.setattr(prepared_rankings, "_lock", lock)
+    monkeypatch.setattr(prepared_rankings, "_hidden_keys", hidden_keys)
+    hide(db, "Artist", "Song")
+    later = NOW + timedelta(minutes=1)
+    assert refresh(factory(db), later) == []
+    assert under_lock == [False] * len(PERIODS)
     assert snapshot(db, later) == expected(db, later)

@@ -361,9 +361,18 @@ d’insertions tardives, corrections et suppressions), pour quelques pages d’i
 lues au lieu de tout l’historique. Le journal est purgé une fois appliqué par
 toutes les périodes.
 
-Un recomptage complet reste nécessaire au premier usage, après un changement de
-blacklist, après une interruption de plus d’une demi-fenêtre ou si plus de
-20 000 clés changent. Il lit les passages par index couvrant et en flux (une
+Depuis la migration 0022, chaque période mémorise la blacklist appliquée à ses
+comptes (`ranking_exclusions`). Un changement de blacklist ne recompte plus la
+période : avant de prendre le verrou d’écriture, le préparateur repère les clés
+des titres nouvellement masqués parmi les lignes « toutes radios » publiées, et
+compte les passages des titres rétablis par leur identité (`track_id`, chaque
+apostrophe pouvant être ’ ou '). Dans la transaction, il retire les premières,
+ajoute les seconds et les changements journalisés depuis leur lecture. Une vue
+publiée avant le journal (sans `change_id`) repart du début du journal.
+
+Un recomptage complet reste nécessaire au premier usage, après une interruption
+de plus d’une demi-fenêtre, si plus de 20 000 clés changent ou si un titre
+rétabli a des passages sans identité (historique ancien). Il lit les passages par index couvrant et en flux (une
 session ORM mettrait toutes les lignes en mémoire), écrit une nouvelle génération
 par lots espacés puis la publie atomiquement ; une seule période est recomptée
 par passage, les autres continuant d’avancer. Une réponse est signalée en retard
