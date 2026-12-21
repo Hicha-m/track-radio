@@ -1,0 +1,31 @@
+name: Monitoring
+# Hourly smoke test of production: an alert (failed run) when the site, its
+# rankings or the collection stop working. Paused while a deployment runs.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: monitoring
+  cancel-in-progress: false
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip while a deployment runs
+        id: deploying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cd.yml --status in_progress --json databaseId --jq length)
+          echo "running=$running" >> "$GITHUB_OUTPUT"
+      - name: Smoke test of production
+        if: steps.deploying.outputs.running == '0'
+        run: |
+          python3 scripts/smoke.py https://radio.hicham.dpdns.org \
+            --expect-data --max-seconds 10 --retries 2

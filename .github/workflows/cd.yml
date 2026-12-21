@@ -131,3 +131,24 @@ jobs:
           release="track-radio-upload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           ssh "$VPS" "rm -rf '$release' \"\$HOME/.docker-track-radio-${GITHUB_RUN_ID}\""
 
+
+  smoke:
+    # After every CD run: the revision production runs answers, its rankings are up
+    # to date and collection works (deployed now or earlier).
+    needs: [plan, deploy]
+    if: ${{ always() && needs.plan.result == 'success' && needs.deploy.result != 'failure' && needs.deploy.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Smoke test of production
+        env:
+          DEPLOYED: ${{ needs.deploy.result }}
+          REVISION: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          expected=()
+          if [[ "$DEPLOYED" == success ]]; then expected=(--revision "$REVISION"); fi
+          python3 scripts/smoke.py https://radio.hicham.dpdns.org "${expected[@]}" \
+            --expect-data --max-seconds 15 --retries 3
