@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import DateTime, MetaData, Table, func, insert, inspect, select
+from sqlalchemy import JSON, DateTime, MetaData, Table, func, insert, inspect, null, select
 
 from app.database import engine
 from app.models import (
@@ -95,6 +95,9 @@ def import_data(path):
                 for column in table.columns:
                     if isinstance(column.type, DateTime) and row.get(column.name):
                         row[column.name] = datetime.fromisoformat(row[column.name])
+                    elif isinstance(column.type, JSON) and row.get(column.name, 0) is None:
+                        # SQL NULL as exported, not the JSON text 'null'.
+                        row[column.name] = null()
                 connection.execute(insert(table), row)
                 counts[table.name] += 1
         # Older archives contain only stations and plays. Missing metadata is allowed
