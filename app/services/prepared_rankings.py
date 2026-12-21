@@ -7,6 +7,7 @@ A refresh therefore reads a few index pages instead of the whole history, which
 matters on a small server where the database does not fit in memory."""
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections import Counter, OrderedDict
@@ -16,13 +17,22 @@ from uuid import uuid4
 
 from sqlalchemy import case, delete, func, insert, literal, select, true, update
 
-from app.models import GlobalExclusion, Play, RankingChange, RankingCount, RankingState
+from app.models import (
+    GlobalExclusion,
+    Play,
+    RankingChange,
+    RankingCount,
+    RankingExclusion,
+    RankingState,
+    Station,
+)
 from app.services.exclusions import (
     exclusion_conditions,
     global_revision,
     normalized_pair,
     personal_conditions,
 )
+from app.services.track_identity import identity
 
 PERIODS = {"1": 1, "7": 7, "30": 30, "all": None}
 # Seconds between refreshes. Applying a minute of changes costs a few index lookups
@@ -45,15 +55,34 @@ def _sqlite(db):
     return db.get_bind().dialect.name == "sqlite"
 
 
-def _visible(db, model):
-    # The blacklist is part of the prepared counts; visitors' exclusions are read-time.
-    return exclusion_conditions("", _sqlite(db), artist=model.artist, title=model.title)
-
-
-def _visibility(db):
-    hidden = set(
-        db.execute(select(GlobalExclusion.artist_normalized, GlobalExclusion.title_normalized))
+def _blacklist(db):
+    """The global blacklist: {exclusion id: (normalized artist, normalized title)}."""
+    rows = db.execute(
+        select(
+            GlobalExclusion.id, GlobalExclusion.artist_normalized, GlobalExclusion.title_normalized
+        )
     )
+    return {key: (artist, title) for key, artist, title in rows}
+
+
+def _revision(blacklist):
+    # Same content address as exclusions.global_revision.
+    return hashlib.sha256("".join(sorted(blacklist)).encode()).hexdigest()
+
+
+def _applied(db, period):
+    """The blacklist a period's published counts were prepared under."""
+    rows = db.execute(
+        select(
+            RankingExclusion.id,
+            RankingExclusion.artist_normalized,
+            RankingExclusion.title_normalized,
+        ).where(RankingExclusion.period == period)
+    )
+    return {key: (artist, title) for key, artist, title in rows}
+
+
+def _visibility(hidden):
     visible = {}
 
     def check(artist, title):
@@ -116,9 +145,11 @@ def _history_counts(db, until, visible):
         yield from emit()
 
 
-def raw_counts(db, since, until):
+def raw_counts(db, since, until, hidden=None):
     """Exact counts of one window: (station_id, track_id, artist, title, plays)."""
-    visible = _visibility(db)
+    if hidden is None:
+        hidden = set(_blacklist(db).values())
+    visible = _visibility(hidden)
     if since is None:
         return _history_counts(db, until, visible)
     return _window_counts(db, since, until, visible)
@@ -156,7 +187,7 @@ def _lock(db):
     db.execute(delete(RankingCount).where(RankingCount.id == -1))
 
 
-def _publish(db, period, cutoff, revision, generation, expected, position):
+def _publish(db, period, cutoff, revision, generation, expected, position, blacklist):
     """Within the write transaction: refuse if the blacklist or the published set moved."""
     state = db.get(RankingState, period)
     current = (state.generation, state.calculated_at) if state else None
@@ -168,8 +199,21 @@ def _publish(db, period, cutoff, revision, generation, expected, position):
         db.add(state)
     state.calculated_at, state.exclusion_revision = cutoff, revision
     state.generation, state.change_id = generation, position
+    _record_blacklist(db, period, blacklist)
     db.commit()
     return True
+
+
+def _record_blacklist(db, period, blacklist):
+    db.execute(delete(RankingExclusion).where(RankingExclusion.period == period))
+    if blacklist:
+        db.execute(
+            insert(RankingExclusion),
+            [
+                {"period": period, "id": key, "artist_normalized": a, "title_normalized": t}
+                for key, (a, t) in blacklist.items()
+            ],
+        )
 
 
 def _recount(factory, period, cutoff, generation):
@@ -184,12 +228,14 @@ def _recount(factory, period, cutoff, generation):
             if not raw.in_transaction:
                 connection.exec_driver_sql("BEGIN")
         # Read in the snapshot of the counts: later changes are applied afterwards.
-        revision = global_revision(source_db)
+        blacklist = _blacklist(source_db)
+        revision = _revision(blacklist)
         position = journal_position(source_db)
         state = source_db.get(RankingState, period)
         expected = (state.generation, state.calculated_at) if state else None
         days = PERIODS[period]
-        rows = raw_counts(source_db, cutoff - timedelta(days=days) if days else None, cutoff)
+        since = cutoff - timedelta(days=days) if days else None
+        rows = raw_counts(source_db, since, cutoff, set(blacklist.values()))
         batch = []
         for station_id, track_id, artist, title, plays in rows:
             batch.append(
@@ -212,7 +258,7 @@ def _recount(factory, period, cutoff, generation):
         source_db.rollback()
     with factory() as writer:
         _lock(writer)
-        return _publish(writer, period, cutoff, revision, generation, expected, position)
+        return _publish(writer, period, cutoff, revision, generation, expected, position, blacklist)
 
 
 def _write(factory, rows):
@@ -222,49 +268,195 @@ def _write(factory, rows):
             writer.commit()
 
 
-def _changes(db, period, state, cutoff, position):
-    """Count differences between the published window and the window ending at cutoff.
-
-    Journaled changes are applied within the old window; then the window moves:
-    plays now in [old end, cutoff) enter, plays in [old start, new start) leave."""
+def _window(period, end):
     days = PERIODS[period]
-    width = timedelta(days=days) if days else None
-    old = state.calculated_at
+    return (end - timedelta(days=days) if days else None), end
+
+
+def _add(deltas, station_id, track_id, artist, title, count):
+    deltas[(station_id, track_id, artist, title)] += count
+    # The all-stations view moves with every station.
+    deltas[(0, track_id, artist, title)] += count
+
+
+def _journal(db, period, end, after, upto, keep):
+    """Journaled changes in (after, upto] of plays dated within the window ending at end."""
+    since, until = _window(period, end)
     keys = [RankingChange.station_id, RankingChange.track_id]
     keys += [RankingChange.artist, RankingChange.title]
+    query = select(*keys, func.sum(RankingChange.delta)).where(
+        RankingChange.id > after, RankingChange.id <= upto, RankingChange.detected_at < until
+    )
+    if since:
+        query = query.where(RankingChange.detected_at >= since)
+    for row in db.execute(query.group_by(*keys)):
+        if keep(row[2], row[3]):
+            yield row
+
+
+def _changes(db, period, state, cutoff, position, hidden_before, hidden_after):
+    """Count differences between the published window and the window ending at cutoff.
+
+    Journaled changes are applied within the old window, under both blacklists (a
+    title they disagree on is handled by _hide or _restore); then the window moves
+    under the new one: plays now in [old end, cutoff) enter, plays in [old start,
+    new start) leave."""
+    old = state.calculated_at
+    deltas = Counter()
+    either = _visibility(hidden_before | hidden_after)
     # Views published before the journal existed (migration 0021) start from its
     # beginning: every change since the migration is in it.
-    journal = select(*keys, func.sum(RankingChange.delta)).where(
-        RankingChange.id > (state.change_id or 0),
-        RankingChange.id <= position,
-        RankingChange.detected_at < old,
-        *_visible(db, RankingChange),
-    )
-    if width:
-        journal = journal.where(RankingChange.detected_at >= old - width)
-    queries = [(journal.group_by(*keys), 1)]
+    for row in _journal(db, period, old, state.change_id or 0, position, either):
+        _add(deltas, *row)
     play_keys = [Play.station_id, Play.track_id, Play.artist, Play.title]
+    visible = _visibility(hidden_after)
 
     def plays(since, until):
-        return (
+        query = (
             select(*play_keys, func.count())
-            .where(Play.detected_at >= since, Play.detected_at < until, *_visible(db, Play))
+            .where(Play.detected_at >= since, Play.detected_at < until)
             .group_by(*play_keys)
         )
+        return (row for row in db.execute(query) if visible(row[2], row[3]))
 
+    moves = []
     if cutoff > old:
-        queries.append((plays(old, cutoff), 1))
-        if width:
-            queries.append((plays(old - width, cutoff - width), -1))
-    deltas = Counter()
-    for query, sign in queries:
-        for station_id, track_id, artist, title, count in db.execute(query):
-            deltas[(station_id, track_id, artist, title)] += sign * count
-            # The all-stations view moves with every station.
-            deltas[(0, track_id, artist, title)] += sign * count
+        moves.append((plays(old, cutoff), 1))
+        width = _window(period, old)[0]
+        if width is not None:
+            moves.append((plays(width, _window(period, cutoff)[0]), -1))
+    for rows, sign in moves:
+        for station_id, track_id, artist, title, count in rows:
+            _add(deltas, station_id, track_id, artist, title, sign * count)
             if len(deltas) > 2 * REBUILD_ABOVE:
                 return None
-    return {key: value for key, value in deltas.items() if value}
+    return deltas
+
+
+def _hidden_keys(db, period, generation, pairs):
+    """Ranking keys (track_id, artist, title) of the titles the blacklist now hides.
+
+    Found among the all-stations rows, one per key, outside the write lock: the
+    normalization runs once per key."""
+    rows = db.execute(
+        select(RankingCount.track_id, RankingCount.artist, RankingCount.title).where(
+            RankingCount.period == period,
+            RankingCount.generation == generation,
+            RankingCount.station_id == 0,
+        )
+    )
+    return [tuple(row) for row in rows if normalized_pair(row[1], row[2]) in pairs]
+
+
+def _hide(db, period, generation, keys, deltas):
+    """Remove every published row of these keys, at every station."""
+    stations = [0, *db.scalars(select(Station.id))]
+    for track_id, artist, title in keys:
+        rows = db.execute(
+            select(RankingCount.station_id, RankingCount.plays).where(
+                RankingCount.period == period,
+                RankingCount.generation == generation,
+                RankingCount.station_id.in_(stations),
+                RankingCount.track_id.is_not_distinct_from(track_id),
+                RankingCount.artist.is_not_distinct_from(artist),
+                RankingCount.title == title,
+            )
+        )
+        for station_id, plays in rows:
+            deltas[(station_id, track_id, artist, title)] -= plays
+
+
+def _candidates(pair):
+    """Identities whose plays can normalize to this blacklist pair.
+
+    Identity and blacklist normalize alike, except that the blacklist turns ’ into '
+    and identity collapses spaces: every apostrophe may have been either."""
+
+    def variants(value):
+        positions = [i for i, character in enumerate(value) if character == "'"]
+        if len(positions) > 6:
+            return None
+        result = []
+        for mask in range(2 ** len(positions)):
+            characters = list(value)
+            for bit, index in enumerate(positions):
+                if mask >> bit & 1:
+                    characters[index] = "’"
+            result.append("".join(characters))
+        return result
+
+    artists, titles = variants(pair[0]), variants(pair[1])
+    if artists is None or titles is None:
+        return None
+    return {identity(artist, title) for artist in artists for title in titles}
+
+
+def _restored_counts(db, period, end, pairs):
+    """Counts of the plays of the titles the blacklist no longer hides, by key."""
+    identities = set()
+    for pair in pairs:
+        found = _candidates(pair)
+        if found is None:
+            return None
+        identities |= found
+    since, until = _window(period, end)
+    keys = [Play.station_id, Play.track_id, Play.artist, Play.title]
+    counts = Counter()
+    identities = sorted(identities)
+    for start in range(0, len(identities), 500):
+        query = (
+            select(*keys, func.count())
+            .where(Play.track_id.in_(identities[start : start + 500]), Play.detected_at < until)
+            .group_by(*keys)
+        )
+        if since:
+            query = query.where(Play.detected_at >= since)
+        for station_id, track_id, artist, title, count in db.execute(query):
+            if normalized_pair(artist, title) in pairs:
+                counts[(station_id, track_id, artist, title)] += count
+    return counts
+
+
+def _blacklist_changes(factory, periods):
+    """What a blacklist change needs, read before taking the write lock.
+
+    Returns {period: {"hidden": (pairs, keys), "restored": (pairs, position, counts)}};
+    counts is None when the plays of a title cannot all be found by identity (plays
+    recorded without one)."""
+    with factory() as db:
+        connection = db.connection()
+        if connection.dialect.name == "sqlite":
+            raw = connection.connection.driver_connection
+            if not raw.in_transaction:
+                connection.exec_driver_sql("BEGIN")
+        position = journal_position(db)
+        blacklist = _blacklist(db)
+        current, revision = set(blacklist.values()), _revision(blacklist)
+        states = {s.period: s for s in db.scalars(select(RankingState))}
+        anonymous = None
+        result = {}
+        for period in periods:
+            state = states.get(period)
+            if state is None or state.exclusion_revision == revision:
+                continue
+            applied = set(_applied(db, period).values())
+            work = {}
+            hidden = frozenset(current - applied)
+            if hidden:
+                work["hidden"] = (hidden, _hidden_keys(db, period, state.generation, hidden))
+            restored = frozenset(applied - current)
+            if restored:
+                if anonymous is None:
+                    anonymous = db.scalar(select(Play.id).where(Play.track_id.is_(None)).limit(1))
+                counts = (
+                    None
+                    if anonymous is not None
+                    else _restored_counts(db, period, state.calculated_at, restored)
+                )
+                work["restored"] = (restored, position, counts)
+            result[period] = work
+        db.rollback()
+        return result
 
 
 def _plan(db, period, generation, deltas):
@@ -312,11 +504,9 @@ def _apply(db, inserts, updates, deletes):
         db.execute(delete(RankingCount).where(RankingCount.id.in_(deletes)))
 
 
-def _incremental(state, revision, cutoff, sqlite):
+def _incremental(state, cutoff, sqlite):
     """Whether a period can move forward by its changes alone."""
-    if not sqlite or state is None:
-        return False
-    if state.exclusion_revision != revision or cutoff < state.calculated_at:
+    if not sqlite or state is None or cutoff < state.calculated_at:
         return False
     days = PERIODS[state.period]
     # Past half a window, recounting reads less than applying the gap.
@@ -326,23 +516,62 @@ def _incremental(state, revision, cutoff, sqlite):
 def _advance(factory, periods, cutoff):
     """Apply the changes of every period that allows it, in one short transaction.
 
-    Returns the periods that need a full recount instead."""
-    with factory() as db:
-        if not _sqlite(db):
+    A blacklist change is applied to the titles it concerns. Returns the periods
+    that need a full recount instead."""
+    with factory() as probe:
+        if not _sqlite(probe):
             return list(periods)
+    prepared = _blacklist_changes(factory, periods)
+    with factory() as db:
         _lock(db)
-        revision = global_revision(db)
+        blacklist = _blacklist(db)
+        revision = _revision(blacklist)
         position = journal_position(db)
         states = {s.period: s for s in db.scalars(select(RankingState))}
         recount = []
         try:
             for period in periods:
                 state = states.get(period)
-                if not _incremental(state, revision, cutoff, True):
+                if not _incremental(state, cutoff, True):
                     recount.append(period)
                     continue
-                deltas = _changes(db, period, state, cutoff, position)
-                if deltas is None or len(deltas) > REBUILD_ABOVE:
+                applied = _applied(db, period)
+                if _revision(applied) != state.exclusion_revision:
+                    recount.append(period)
+                    continue
+                before, after = set(applied.values()), set(blacklist.values())
+                deltas = _changes(db, period, state, cutoff, position, before, after)
+                work = prepared.get(period, {})
+                if deltas is not None and after - before:
+                    pairs, keys = work.get("hidden", (None, None))
+                    if pairs != after - before:
+                        continue  # The blacklist moved since it was read: next pass.
+                    _hide(db, period, state.generation, keys, deltas)
+                if deltas is not None and before - after:
+                    pairs, read_at, counts = work.get("restored", (None, None, None))
+                    if pairs != before - after:
+                        continue  # The blacklist moved since it was read: next pass.
+                    if counts is None:
+                        recount.append(period)
+                        continue
+                    for key, count in counts.items():
+                        _add(deltas, *key, count)
+                    # Changes to these titles journaled after their plays were read.
+                    late = _journal(
+                        db,
+                        period,
+                        state.calculated_at,
+                        read_at,
+                        position,
+                        lambda a, t, pairs=pairs: normalized_pair(a, t) in pairs,
+                    )
+                    for row in late:
+                        _add(deltas, *row)
+                if deltas is None:
+                    recount.append(period)
+                    continue
+                deltas = {key: value for key, value in deltas.items() if value}
+                if len(deltas) > REBUILD_ABOVE:
                     recount.append(period)
                     continue
                 try:
@@ -352,6 +581,9 @@ def _advance(factory, periods, cutoff):
                     recount.append(period)
                     continue
                 state.calculated_at, state.change_id = cutoff, position
+                if state.exclusion_revision != revision:
+                    state.exclusion_revision = revision
+                    _record_blacklist(db, period, blacklist)
             # Entries every period has applied are no longer needed.
             applied = [s.change_id for s in states.values()]
             if set(states) == set(PERIODS) and None not in applied:

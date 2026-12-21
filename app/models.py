@@ -241,6 +241,19 @@ class RankingChange(Base):
     delta: Mapped[int] = mapped_column(Integer)
 
 
+class RankingExclusion(Base):
+    """Blacklist entries applied to a period's prepared counts.
+
+    Knowing what a view already hides lets a blacklist change be applied to the
+    titles it concerns instead of recounting the whole period."""
+
+    __tablename__ = "ranking_exclusions"
+    period: Mapped[str] = mapped_column(String(8), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    artist_normalized: Mapped[str] = mapped_column(Text)
+    title_normalized: Mapped[str] = mapped_column(Text)
+
+
 class RankingState(Base):
     __tablename__ = "ranking_states"
     period: Mapped[str] = mapped_column(String(8), primary_key=True)

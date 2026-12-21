@@ -414,3 +414,35 @@ qu’au déploiement de cette migration et après un changement de blacklist.
 Les durées viennent d’une machine de développement bridée par cgroup ; le
 processeur et le disque de production sont plus lents : ces chiffres restent à
 confirmer sur le serveur après déploiement.
+
+
+### Après déploiement : ce que la production a encore montré
+
+- La migration 0021 a dépassé l’attente de 420 s du déploiement : Compose a
+  laissé le collecteur et la découverte arrêtés. `deploy.sh` attend désormais
+  que l’API devienne saine puis relance les services.
+- Avec les workers arrêtés, l’accueil répondait en 0,05 à 0,35 s (27 s avant).
+- Le recomptage initial des vues 30 jours et tout l’historique a duré plus de
+  25 minutes en production (30 s sur la machine de mesure bridée), interrompu à
+  chaque déploiement ; leurs lectures dépassaient le budget SQL (503). Les vues
+  publiées avant le journal repartent désormais du début du journal, sans
+  recomptage, et une lecture interrompue sert la dernière vue calculée.
+- Le battement de cœur du collecteur vieillissait sans fin, avant comme après :
+  dans le même processus, l’enrichissement (sélection avec fonction Python de
+  blacklist, écritures en attente du verrou) et la recherche YouTube tournaient
+  sur la boucle d’événements qui collecte les radios, et les priorités
+  d’enrichissement recomptaient chaque minute une semaine de passages (13 à 26 s
+  mesurées en production). Ces accès passent dans des threads et les priorités
+  lisent le classement préparé.
+- Les routes publiques d’extrait et de vidéo faisaient de même dans l’API : une
+  écriture en attente du verrou y figeait toutes les requêtes.
+
+### Changement de blacklist sans recomptage
+
+Même base de mesure, 50 % d’un cœur, 128 Mio, cache vidé ; titre le plus diffusé
+(67 000 passages) :
+
+| Opération | Avant (recomptage des 4 périodes) | Après | Verrou d’écriture |
+| --- | ---: | ---: | ---: |
+| Masquer | ≈ 3 min, 2,9 Go lus, 2,7 Go écrits | 1,3 s, 13 Mo lus | < 0,5 s |
+| Rétablir | idem | 7 s, 260 Mo lus | < 0,5 s |
