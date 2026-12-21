@@ -38,6 +38,8 @@ services:
     # request reads the disk again.
     mem_limit: ${API_MEMORY_LIMIT:-512m}
     cpus: ${API_CPUS:-1}
+    # Visitors first: under contention the workers get a small share of the CPU.
+    cpu_shares: 1024
     pids_limit: 64
     healthcheck:
       test: [CMD, python, -c, "import http.client; c=http.client.HTTPConnection('127.0.0.1',8000,timeout=5); c.request('GET','/health'); assert c.getresponse().status == 200"]
@@ -48,6 +50,15 @@ services:
   collector:
     <<: *common
     command: [python, -m, app.worker]
+    environment:
+      DATABASE_URL: sqlite:////app/data/radio.db
+      ARCHIVE_DIRECTORY: /app/data/archives
+      SQLITE_TMPDIR: /app/data/sqlite-tmp
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # A 256 MiB mapping in a 128 MiB container re-read the database many times
+      # over (measured: 16 GB instead of 4 GB for one pass over the history).
+      SQLITE_MMAP_BYTES: "0"
+    cpu_shares: 256
     depends_on:
       api:
         condition: service_healthy
@@ -63,6 +74,14 @@ services:
   discovery:
     <<: *common
     command: [python, -m, app.discovery_worker]
+    environment:
+      DATABASE_URL: sqlite:////app/data/radio.db
+      ARCHIVE_DIRECTORY: /app/data/archives
+      SQLITE_TMPDIR: /app/data/sqlite-tmp
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      SQLITE_MMAP_BYTES: "0"
+      DISCOVERY_INTERVAL_SECONDS: ${DISCOVERY_INTERVAL_SECONDS:-90}
+    cpu_shares: 64
     depends_on:
       api:
         condition: service_healthy
