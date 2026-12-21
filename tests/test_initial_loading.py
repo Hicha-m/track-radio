@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import event
 
 from app.models import Play, Station
@@ -90,6 +91,8 @@ def test_home_page_carries_the_prepared_ranking_of_its_view(db, client):
     assert initial("/recherche") is None
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_a_slow_prepared_read_serves_the_last_view_instead_of_an_error(db, client, monkeypatch):
     from sqlalchemy.exc import OperationalError
 
@@ -132,6 +135,8 @@ def test_a_slow_prepared_read_serves_the_last_view_instead_of_an_error(db, clien
     assert other.status_code == 503 and other.headers["retry-after"]
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_home_page_reuses_the_last_served_ranking_without_reading_counts(db, client):
     from app import main
 

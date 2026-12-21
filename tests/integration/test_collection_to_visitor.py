@@ -9,44 +9,9 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from app.models import Play, RankingChange, Station
+from app.models import Play, RankingChange
 from app.services.prepared_rankings import PERIODS, refresh
-
-from .conftest import admin
-
-
-def station(factory, slug="radio-test"):
-    with factory() as db:
-        row = Station(
-            name="Radio Test",
-            slug=slug,
-            stream_url="https://radio.example.test/live",
-            source_type="json",
-            metadata_url="https://radio.example.test/now.json",
-            json_artist_path="now.artist",
-            json_title_path="now.title",
-        )
-        db.add(row)
-        db.commit()
-        db.expunge(row)
-        return row
-
-
-def collect(radio, artist, title):
-    """The collector's own code, the station's site answered by a stub."""
-    from app import worker
-
-    def site(request):
-        if request.url.path == "/now.json":
-            body = json.dumps({"now": {"artist": artist, "title": title}}).encode()
-            return httpx.Response(200, stream=httpx.ByteStream(body))
-        return httpx.Response(404, stream=httpx.ByteStream(b""))
-
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as client:
-            return await worker.collect_station(radio, client)
-
-    return asyncio.run(run())
+from tests.support import admin, collect, station
 
 
 def titles(client, period="7"):

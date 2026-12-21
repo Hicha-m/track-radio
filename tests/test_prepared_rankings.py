@@ -60,6 +60,8 @@ def journal(db):
     return db.scalar(select(func.coalesce(func.sum(RankingChange.delta), 0)))
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_journal_follows_insert_correction_bulk_delete_and_rollback(db, history):
     assert journal(db) == 9
     row = db.scalar(select(Play).order_by(Play.id))
@@ -354,7 +356,7 @@ def test_periods_follow_their_cadence_and_a_blacklist_change_refreshes_all(db, h
         refresh_due(factory(db), NOW)
     assert db.scalar(select(func.count()).select_from(RankingState)) == len(PERIODS)
     assert due(db, NOW + timedelta(seconds=INTERVALS["1"] - 1)) == []
-    assert due(db, NOW + timedelta(seconds=INTERVALS["1"])) == ["1"]
+    assert due(db, NOW + timedelta(seconds=INTERVALS["1"])) == ["1", "7"]
     assert due(db, NOW + timedelta(seconds=INTERVALS["7"])) == ["1", "7"]
     assert due(db, NOW + timedelta(seconds=INTERVALS["30"])) == ["1", "7", "30"]
     assert due(db, NOW + timedelta(seconds=INTERVALS["all"])) == list(PERIODS)
@@ -397,6 +399,8 @@ def test_journal_is_pruned_once_every_period_applied_it(db, history):
     assert snapshot(db, later) == expected(db, later)
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_incremental_refresh_reads_only_recent_and_expiring_plays(db, history):
     refresh(factory(db), NOW)
     statements = []
@@ -571,6 +575,8 @@ def test_repeated_reads_reuse_the_published_result_until_the_next_publication(db
     assert any(t["title"] == "Fresh" for t in later["items"])
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_views_published_before_the_journal_start_from_its_beginning(db, history):
     """Migration 0021 leaves views without position: no recount, which a small
     server cannot afford for long periods, but every journaled change applies."""
@@ -613,6 +619,8 @@ def hide(db, artist, title):
     db.commit()
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_hiding_and_restoring_a_title_touch_only_its_rows(db, history):
     db.add(
         Play(
@@ -666,6 +674,8 @@ def test_restoring_with_anonymous_plays_recounts_exactly(db, history):
     assert snapshot(db, later) == expected(db, later)
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_blacklist_titles_are_found_before_taking_the_write_lock(db, history, monkeypatch):
     """On a small server, normalizing every prepared title takes seconds: the
     collector, waiting for the lock at most 5 s, must not wait for it."""
@@ -693,6 +703,8 @@ def test_blacklist_titles_are_found_before_taking_the_write_lock(db, history, mo
     assert snapshot(db, later) == expected(db, later)
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_loop_keeps_views_moving_while_a_recount_runs_in_the_background(tmp_path, monkeypatch):
     import asyncio
     import threading
@@ -756,6 +768,8 @@ def test_loop_keeps_views_moving_while_a_recount_runs_in_the_background(tmp_path
     engine.dispose()
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_the_write_lock_only_covers_journal_entries_and_writes(db, history, monkeypatch):
     """Reading plays on a slow disk takes seconds: never while other writers wait."""
     from app.services import prepared_rankings

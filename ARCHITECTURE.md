@@ -217,7 +217,7 @@ Sources : [modèles](app/models.py), [base](app/database.py), [migrations](migra
 
 | Cache existant | Portée | Limite et expiration dans le code |
 | --- | --- | --- |
-| Classements courants préparés | SQLite, partagés entre API et worker | Avancés par les seuls changements (journal, passages entrant ou sortant de la fenêtre, titres masqués ou rétablis) : 1 min (24 h), 2 min (7 j), 10 min (30 j), 30 min (tout) ; recomptés en entier seulement au premier usage ou en cas d’incohérence ; lecture calculée une fois par publication puis gardée en mémoire |
+| Classements courants préparés | SQLite, partagés entre API et worker | Avancés par les seuls changements (journal, passages entrant ou sortant de la fenêtre, titres masqués ou rétablis) : 1 min (24 h et 7 j, décision D03), 10 min (30 j), 30 min (tout) ; recomptés en entier seulement au premier usage ou en cas d’incohérence ; lecture calculée une fois par publication puis gardée en mémoire |
 | Résultat d’un classement préparé | Mémoire du processus API | 256 entrées ; réutilisé tant que la période n’est pas republiée et que la révision de blacklist ne change pas |
 | Classement particulier `cached_top` | Mémoire du processus API | 64 entrées ; 30 s par défaut, paramétrables |
 | Statistiques détaillées | Mémoire du processus API | 64 entrées ; 30 s |
