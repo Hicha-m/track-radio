@@ -165,3 +165,49 @@ def test_endpoint_respects_exclusions_before_external_search(db, client, monkeyp
     assert client.get(f"/api/catalog/{key}/youtube").status_code == 404
     assert len(calls) == 1
     assert client.get("/api/catalog/unknown/youtube").status_code == 404
+
+
+def test_public_media_routes_never_query_sqlite_on_the_event_loop(db, client, monkeypatch):
+    """A query waiting for SQLite's write lock must not freeze every other request."""
+    from fastapi.responses import RedirectResponse
+    from sqlalchemy import event
+
+    from app import catalog_api
+
+    key = identity("Artist", "Song")
+    db.add(
+        TrackMetadata(
+            id=key, artist="Artist", title="Song", selected={"provider": "x", "provider_id": "1"}
+        )
+    )
+    db.commit()
+    on_loop = []
+
+    def record(*_args):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        on_loop.append(True)
+
+    async def provider(selected):
+        return RedirectResponse("https://example.test/preview.wav")
+
+    async def search(artist, title):
+        return {"status": "not_found", "candidates": []}
+
+    monkeypatch.setattr(catalog_api, "recording_preview", provider)
+    monkeypatch.setattr(youtube, "search_remote", search)
+    event.listen(db.get_bind(), "before_cursor_execute", record)
+    try:
+        # Claim, quota, search and storage, then the stored answer.
+        assert client.get(f"/api/catalog/{key}/youtube").json()["status"] == "not_found"
+        assert client.get(f"/api/catalog/{key}/youtube").status_code == 200
+        assert client.get(f"/api/catalog/{key}/preview", follow_redirects=False).status_code in {
+            302,
+            307,
+        }
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", record)
+    assert db.get(YouTubeMatch, key) is not None
+    assert on_loop == []
