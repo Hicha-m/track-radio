@@ -374,8 +374,10 @@ Un recomptage complet reste nécessaire au premier usage, après une interruptio
 de plus d’une demi-fenêtre, si plus de 20 000 clés changent ou si un titre
 rétabli a des passages sans identité (historique ancien). Il lit les passages par index couvrant et en flux (une
 session ORM mettrait toutes les lignes en mémoire), écrit une nouvelle génération
-par lots espacés puis la publie atomiquement ; une seule période est recomptée
-par passage, les autres continuant d’avancer. Une réponse est signalée en retard
+par lots puis la publie atomiquement. Recomptages et nettoyage tournent dans une
+tâche de fond, une période à la fois et à mi-régime (pause égale au temps de
+chaque lot) ; les autres périodes continuent d’avancer chaque minute et la raison
+de chaque recomptage est journalisée. Une réponse est signalée en retard
 (`stale`) au-delà de deux minutes.
 
 Si la blacklist change avant la republication, le lecteur applique aussitôt les
