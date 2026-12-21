@@ -286,3 +286,69 @@ def test_incomplete_stored_selection_does_not_break_public_metadata():
     assert result["cover_url"] == "https://img.example/c.jpg"
     entry.selected = {"provider": "deezer", "provider_id": "42"}
     assert public_metadata(entry)["recording_id"] == "deezer:42"
+
+
+def test_worker_loops_keep_sqlite_off_the_event_loop_and_priorities_use_the_prepared_view(
+    db, monkeypatch
+):
+    """The worker's event loop also collects the stations: no query may block it."""
+    from sqlalchemy import event
+
+    from app.models import Play, Station
+    from app.services import youtube
+    from app.services.catalog import ranking_priorities
+    from app.services.prepared_rankings import refresh
+
+    station = Station(name="Radio", slug="radio", stream_url="https://example.test")
+    db.add(station)
+    db.flush()
+    now = datetime.now(UTC)
+    for title in ("Popular", "Popular", "Other"):
+        db.add(
+            Play(
+                station_id=station.id,
+                artist="Artist",
+                title=title,
+                detected_at=now - timedelta(minutes=5),
+                last_seen_at=now,
+                source="json",
+                raw_metadata=title,
+            )
+        )
+    entry = ensure_entry(db, "Artist", "Popular")
+    youtube.queue(db, entry.id, "Artist", "Popular")
+    db.commit()
+
+    @contextmanager
+    def sessions():
+        yield db
+
+    refresh(sessions)
+    statements, on_loop = [], []
+
+    def record(conn, cursor, statement, *args):
+        statements.append(statement)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        on_loop.append(statement)
+
+    async def enrich(client, snapshot):
+        return {**snapshot, "status": "not_found", "automatic_done": True}
+
+    async def discover(artist, title, db, key):
+        return {"status": "not_found"}
+
+    monkeypatch.setattr("app.services.catalog.enrich_progress", enrich)
+    monkeypatch.setattr(youtube, "discover", discover)
+    event.listen(db.get_bind(), "before_cursor_execute", record)
+    try:
+        priorities = ranking_priorities(sessions)
+        assert not any("FROM plays" in sql for sql in statements)
+        asyncio.run(enrichment_round(None, sessions, priorities))
+        assert asyncio.run(youtube.worker_round(sessions))
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", record)
+    assert priorities[entry.id] == 2
+    assert on_loop == []
