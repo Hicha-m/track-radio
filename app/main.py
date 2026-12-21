@@ -63,6 +63,8 @@ ASSET_VERSION = hashlib.sha256(
     + BUNDLE
 ).hexdigest()[:12]
 DbSession = Annotated[Session, Depends(get_db)]
+# SQLite integers are 64-bit: a larger identifier is invalid input, not a server error.
+StationId = Annotated[int, Query(ge=1, le=2**63 - 1)]
 ExploreSession = Annotated[Session, Depends(get_explore_db)]
 
 
@@ -105,7 +107,7 @@ def prepared_top(
     period: Annotated[str, Query(pattern="^(1|7|30|all)$")] = "7",
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     exclusions: Annotated[str, Query(max_length=12000)] = "",
-    station_id: int | None = None,
+    station_id: StationId | None = None,
     station_ids: Annotated[str, Query(max_length=2000)] = "",
 ):
     from app.services.station_selection import station_ids as parse_stations
@@ -260,7 +262,7 @@ def play_query(station_id: int | None, since: datetime | None, until: datetime |
 @app.get("/api/plays", response_model=list[PlayOut])
 def plays(
     db: DbSession,
-    station_id: int | None = None,
+    station_id: StationId | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
@@ -299,7 +301,7 @@ def plays(
 @app.get("/api/stats/top", response_model=list[StatsOut])
 def top_tracks(
     db: DbSession,
-    station_id: int | None = None,
+    station_id: StationId | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -336,9 +338,12 @@ def parse_station_id(value: str | None) -> int | None:
     if value in (None, ""):
         return None
     try:
-        return int(value)
+        result = int(value)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="station_id doit être un entier.") from error
+    if not 1 <= result <= 2**63 - 1:
+        raise HTTPException(status_code=422, detail="station_id doit être un entier.")
+    return result
 
 
 @app.get("/", response_class=HTMLResponse)

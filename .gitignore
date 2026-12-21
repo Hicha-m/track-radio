@@ -21,3 +21,4 @@ data/
 test-unused.db
 ci.db
 .plan/
+.hypothesis/
