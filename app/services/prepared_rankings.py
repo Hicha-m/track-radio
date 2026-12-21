@@ -38,7 +38,7 @@ PERIODS = {"1": 1, "7": 7, "30": 30, "all": None}
 # Seconds between publications. Applying changes costs a few index lookups for any
 # period, but each publication makes visitors' reads compute the view again: long
 # windows, which barely move in a few minutes, are published less often.
-INTERVALS = {"1": 60, "7": 120, "30": 600, "all": 1800}
+INTERVALS = {"1": 60, "7": 60, "30": 600, "all": 1800}
 # Beyond this many changed rows, recount the period instead of applying changes.
 REBUILD_ABOVE = 20000
 POLL_SECONDS = 5

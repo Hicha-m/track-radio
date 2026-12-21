@@ -288,6 +288,8 @@ def test_incomplete_stored_selection_does_not_break_public_metadata():
     assert public_metadata(entry)["recording_id"] == "deezer:42"
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_worker_loops_keep_sqlite_off_the_event_loop_and_priorities_use_the_prepared_view(
     db, monkeypatch
 ):

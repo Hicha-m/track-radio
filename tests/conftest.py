@@ -41,13 +41,18 @@ def db():
 
 @pytest.fixture
 def client(db):
+    from app import main
     from app.database import get_db, get_explore_db, get_heavy_db
     from app.main import app
+    from app.services import prepared_rankings
     from app.services.explorer import _cache as explorer_cache
     from app.services.stats import _cache
 
     _cache.clear()
     explorer_cache.clear()
+    # Per-process caches would otherwise carry one test's rankings into the next.
+    main._served.clear()
+    prepared_rankings._results.clear()
 
     def request_session():
         try:
@@ -104,3 +109,25 @@ def migrated(tmp_path, monkeypatch):
     engine = make_engine(url, pool_size=4, max_overflow=2)
     yield sessionmaker(bind=engine, expire_on_commit=False)
     engine.dispose()
+
+
+@pytest.fixture
+def stack(migrated, monkeypatch):
+    """The API, the collector and the preparer on one migrated file database."""
+    from app import main, worker
+    from app.database import get_db, get_explore_db, get_heavy_db
+    from app.services import prepared_rankings, stats
+
+    def request_session():
+        with migrated() as session:
+            yield session
+
+    for dependency in (get_db, get_explore_db, get_heavy_db):
+        main.app.dependency_overrides[dependency] = request_session
+    monkeypatch.setattr(worker, "SessionLocal", migrated)
+    main._served.clear()
+    prepared_rankings._results.clear()
+    stats._cache.clear()
+    with TestClient(main.app, base_url="https://testserver") as client:
+        yield {"client": client, "factory": migrated}
+    main.app.dependency_overrides.clear()

@@ -167,6 +167,8 @@ def test_endpoint_respects_exclusions_before_external_search(db, client, monkeyp
     assert client.get("/api/catalog/unknown/youtube").status_code == 404
 
 
+@pytest.mark.regression
+@pytest.mark.sanity
 def test_public_media_routes_never_query_sqlite_on_the_event_loop(db, client, monkeypatch):
     """A query waiting for SQLite's write lock must not freeze every other request."""
     from fastapi.responses import RedirectResponse
