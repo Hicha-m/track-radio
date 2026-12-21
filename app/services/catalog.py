@@ -18,7 +18,6 @@ from sqlalchemy.orm import load_only
 from app.models import Play, TrackMetadata
 from app.services.exclusions import exclusion_conditions
 from app.services.search_text import normalize_search
-from app.services.stats import cached_top
 from app.services.track_identity import identity
 
 logger = logging.getLogger(__name__)
@@ -517,8 +516,13 @@ def backfill_batch(session_factory, cursor):
 
 
 def ranking_priorities(session_factory):
+    from app.services.prepared_rankings import read
+
     with session_factory() as db:
-        tracks = cached_top(db, None, datetime.now(UTC) - timedelta(days=7), None, 100)
+        # The prepared 7-day view: recounting a week of plays every minute was the
+        # heaviest query of the worker on a small server.
+        prepared = read(db, "7", 100)
+        tracks = [(t["artist"], t["title"], t["plays"]) for t in (prepared or {}).get("items", [])]
         priorities = {}
         for artist, title, count in tracks:
             entry = ensure_entry(db, artist, title)
@@ -527,8 +531,21 @@ def ranking_priorities(session_factory):
         return priorities
 
 
-async def enrichment_round(client, session_factory, priorities=None):
-    now = datetime.now(UTC)
+ENRICHMENT_FIELDS = (
+    "artist",
+    "title",
+    "status",
+    "selected",
+    "candidates",
+    "lyrics",
+    "lyrics_candidates",
+    "lyrics_status",
+    "attempts",
+    "temporary_cover_url",
+)
+
+
+def _enrichment_pending(session_factory, priorities, now):
     with session_factory() as db:
         visible = exclusion_conditions(
             "",
@@ -555,65 +572,65 @@ async def enrichment_round(client, session_factory, priorities=None):
                 .limit(2)
             )
         )
-        fields = (
-            "artist",
-            "title",
-            "status",
-            "selected",
-            "candidates",
-            "lyrics",
-            "lyrics_candidates",
-            "lyrics_status",
-            "attempts",
-            "temporary_cover_url",
-        )
-        pending = [
-            (e.id, e.revision, deepcopy({f: getattr(e, f) for f in fields})) for e in entries
+        return [
+            (e.id, e.revision, deepcopy({f: getattr(e, f) for f in ENRICHMENT_FIELDS}))
+            for e in entries
         ]
+
+
+def _store_enrichment(session_factory, key, revision, result, now):
+    from sqlalchemy import update
+
+    with session_factory() as db:
+        # Atomic compare-and-set also covers a correction committed during provider I/O.
+        selected = result["selected"] or {}
+        values = {f: result[f] for f in ENRICHMENT_FIELDS if f not in {"artist", "title"}}
+        # A station cover arriving during provider I/O keeps priority.
+        values["temporary_cover_url"] = case(
+            (TrackMetadata.temporary_cover_url.is_(None), result["temporary_cover_url"]),
+            else_=TrackMetadata.temporary_cover_url,
+        )
+        values.update(
+            automatic_done=result["automatic_done"],
+            checked_at=now,
+            retry_at=None if result["automatic_done"] else now + timedelta(minutes=15),
+            primary_genre=(selected.get("genres") or [None])[0],
+            provider=selected.get("provider", "deezer"),
+            revision=revision + 1,
+        )
+        db.execute(
+            update(TrackMetadata)
+            .where(
+                TrackMetadata.id == key,
+                TrackMetadata.revision == revision,
+                TrackMetadata.manual.is_(False),
+                *exclusion_conditions(
+                    "",
+                    db.get_bind().dialect.name == "sqlite",
+                    artist=TrackMetadata.artist,
+                    title=TrackMetadata.title,
+                ),
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        db.expire_all()
+
+
+async def enrichment_round(client, session_factory, priorities=None):
     from app.services.supervision import report
 
+    now = datetime.now(UTC)
+    # Database work runs in threads: the worker's event loop also collects stations,
+    # and a query or a write waiting for the lock would hold every station.
+    pending = await asyncio.to_thread(_enrichment_pending, session_factory, priorities, now)
     await asyncio.to_thread(
         report, session_factory, "enrichment", "started", total=len(pending), completed=0, failed=0
     )
     for index, (key, revision, snapshot) in enumerate(pending):
         result = await enrich_progress(client, snapshot)
-        with session_factory() as db:
-            # Atomic compare-and-set also covers a correction committed during provider I/O.
-            from sqlalchemy import update
-
-            selected = result["selected"] or {}
-            values = {f: result[f] for f in fields if f not in {"artist", "title"}}
-            # A station cover arriving during provider I/O keeps priority.
-            values["temporary_cover_url"] = case(
-                (TrackMetadata.temporary_cover_url.is_(None), result["temporary_cover_url"]),
-                else_=TrackMetadata.temporary_cover_url,
-            )
-            values.update(
-                automatic_done=result["automatic_done"],
-                checked_at=now,
-                retry_at=None if result["automatic_done"] else now + timedelta(minutes=15),
-                primary_genre=(selected.get("genres") or [None])[0],
-                provider=selected.get("provider", "deezer"),
-                revision=revision + 1,
-            )
-            db.execute(
-                update(TrackMetadata)
-                .where(
-                    TrackMetadata.id == key,
-                    TrackMetadata.revision == revision,
-                    TrackMetadata.manual.is_(False),
-                    *exclusion_conditions(
-                        "",
-                        db.get_bind().dialect.name == "sqlite",
-                        artist=TrackMetadata.artist,
-                        title=TrackMetadata.title,
-                    ),
-                )
-                .values(**values)
-                .execution_options(synchronize_session=False)
-            )
-            db.commit()
-            db.expire_all()
+        await asyncio.to_thread(_store_enrichment, session_factory, key, revision, result, now)
         await asyncio.to_thread(
             report, session_factory, "enrichment", "enrichment", completed=index + 1
         )

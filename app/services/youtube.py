@@ -340,7 +340,7 @@ def _store_search(db, key, claim, result, now):
     return public(db.get(YouTubeMatch, key))
 
 
-async def worker_round(session_factory):
+def _next_request(session_factory):
     from datetime import UTC, datetime
 
     from sqlalchemy import or_, select
@@ -364,10 +364,20 @@ async def worker_round(session_factory):
             .order_by(YouTubeMatch.requested_at.desc())
             .limit(1)
         )
-        if not match:
-            return False
-        await discover(match.artist, match.title, db, match.track_id)
-        return True
+        return (match.artist, match.title, match.track_id) if match else None
+
+
+async def worker_round(session_factory):
+    import asyncio
+
+    # In a thread: this worker's event loop also collects the stations.
+    request = await asyncio.to_thread(_next_request, session_factory)
+    if not request:
+        return False
+    artist, title, key = request
+    with session_factory() as db:
+        await discover(artist, title, db, key)
+    return True
 
 
 def video_id_from_url(value):
