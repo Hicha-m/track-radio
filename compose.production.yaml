@@ -80,7 +80,7 @@ services:
       SQLITE_TMPDIR: /app/data/sqlite-tmp
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       SQLITE_MMAP_BYTES: "0"
-      DISCOVERY_INTERVAL_SECONDS: ${DISCOVERY_INTERVAL_SECONDS:-90}
+      DISCOVERY_INTERVAL_SECONDS: ${DISCOVERY_INTERVAL_SECONDS:-60}
     cpu_shares: 64
     depends_on:
       api:

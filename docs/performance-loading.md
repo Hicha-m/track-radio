@@ -385,7 +385,7 @@ Deux causes aggravantes, mesurées :
   par index couvrant, mémoire bornée, une période par passage, lots espacés.
 - Production : `SQLITE_MMAP_BYTES=0` pour les workers, priorité CPU à l’API
   (`cpu_shares` 1024 / 256 / 64), découverte de médias toutes les 90 s au lieu
-  de 30 s (`DISCOVERY_INTERVAL_SECONDS`).
+  de 30 s, puis 60 s pour rester sous le contrôle de 180 s du déploiement (`DISCOVERY_INTERVAL_SECONDS`).
 
 ### Mesure après correction
 
@@ -446,3 +446,14 @@ Même base de mesure, 50 % d’un cœur, 128 Mio, cache vidé ; titre le plus di
 | --- | ---: | ---: | ---: |
 | Masquer | ≈ 3 min, 2,9 Go lus, 2,7 Go écrits | 1,3 s, 13 Mo lus | < 0,5 s |
 | Rétablir | idem | 7 s, 260 Mo lus | < 0,5 s |
+
+### Production après les correctifs de la boucle et du journal (21 décembre, 04:30)
+
+Diagnostic `Preparer diagnostics` (agrégats seuls) : les quatre vues âgées de 60 s,
+positionnées dans le journal, blacklist enregistrée, aucune ligne orpheline,
+aucun recomptage ; charge du serveur 2,9 (8 à 14 avant). Échantillon public de
+4 minutes : accueil p50 0,85 s, p95 2,4 s, sans erreur (27 s avant). Restait un
+défaut : la première lecture d’une vue après chaque publication dépassait le
+budget SQL interactif de 2 s (503). Elle utilise désormais le budget lourd (10 s),
+l’accueil embarque le dernier classement servi sans relecture, et les vues
+longues sont publiées moins souvent (2, 10 et 30 min pour 7 j, 30 j et tout).

@@ -35,9 +35,10 @@ from app.services.exclusions import (
 from app.services.track_identity import identity
 
 PERIODS = {"1": 1, "7": 7, "30": 30, "all": None}
-# Seconds between refreshes. Applying a minute of changes costs a few index lookups
-# for any period, so every view follows the same cadence.
-INTERVALS = {period: 60 for period in PERIODS}
+# Seconds between publications. Applying changes costs a few index lookups for any
+# period, but each publication makes visitors' reads compute the view again: long
+# windows, which barely move in a few minutes, are published less often.
+INTERVALS = {"1": 60, "7": 120, "30": 600, "all": 1800}
 # Beyond this many changed rows, recount the period instead of applying changes.
 REBUILD_ABOVE = 20000
 POLL_SECONDS = 5

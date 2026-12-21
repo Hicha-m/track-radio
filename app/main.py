@@ -4,6 +4,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from typing import Annotated
 from urllib.parse import quote
 
@@ -23,6 +24,7 @@ from app.artwork_api import router as artwork_router
 from app.assets import application_bundle
 from app.catalog_api import router as catalog_router
 from app.client_address import RateLimitMiddleware
+from app.config import settings
 from app.database import engine, get_db, get_explore_db
 from app.export_api import router as export_router
 from app.i18n import CATALOGUES, language, translate
@@ -134,6 +136,10 @@ def prepared_snapshot(db, period, limit=20, hidden="", station_id=None, selected
     from app.services.prepared_rankings import read
 
     key = (period, limit, hidden, station_id, tuple(selected))
+    # Computed once per publication and view, then kept in memory: a slow disk may
+    # take more than the interactive budget for it, never on the following reads.
+    db.rollback()
+    db.info["deadline"] = monotonic() + settings.sql_heavy_seconds
     try:
         result = read(db, period, limit, hidden, station_id, selected)
         if result is None:
@@ -169,6 +175,16 @@ def initial_chart(request: Request, db: Session, stations_list):
     except ValueError:
         wanted = set()
     selected = sorted(s.id for s in stations_list if s.id in wanted)
+    key = (days, 20, "", selected[0] if len(selected) == 1 else None)
+    key += (tuple(selected) if len(selected) > 1 else (),)
+    with _served_lock:
+        served = _served.get(key)
+    if served is not None:
+        # The page never waits for a new computation: the browser refreshes the
+        # ranking right after, from the API.
+        return jsonable_encoder(
+            {"days": days, "stations": [str(i) for i in selected], "snapshot": served}
+        )
     try:
         snapshot = prepared_snapshot(
             db,
