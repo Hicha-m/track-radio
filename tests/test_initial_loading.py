@@ -1,4 +1,9 @@
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+
 from sqlalchemy import event
+
+from app.models import Play, Station
 
 
 def test_shell_does_not_scan_catalogue_and_uses_one_deferred_application_script(db, client):
@@ -83,3 +88,45 @@ def test_home_page_carries_the_prepared_ranking_of_its_view(db, client):
     # Unknown or invalid selections fall back to all stations, as the page does.
     assert initial("/?days=bogus&station_ids=999,x")["days"] == "7"
     assert initial("/recherche") is None
+
+
+def test_a_slow_prepared_read_serves_the_last_view_instead_of_an_error(db, client, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from app.services import prepared_rankings
+
+    station = Station(name="Radio", slug="radio", stream_url="https://example.com")
+    db.add(station)
+    db.flush()
+    now = datetime.now(UTC)
+    db.add(
+        Play(
+            station_id=station.id,
+            artist="Artist",
+            title="Song",
+            detected_at=now - timedelta(minutes=1),
+            last_seen_at=now,
+            source="json",
+            raw_metadata="song",
+        )
+    )
+    db.commit()
+
+    @contextmanager
+    def sessions():
+        yield db
+
+    prepared_rankings.refresh(sessions)
+    first = client.get("/api/stats/prepared", params={"period": "7"})
+    assert first.status_code == 200 and first.json()["items"]
+
+    def interrupted(*args):
+        raise OperationalError("SELECT", {}, Exception("interrupted"))
+
+    monkeypatch.setattr(prepared_rankings, "read", interrupted)
+    again = client.get("/api/stats/prepared", params={"period": "7"})
+    assert again.status_code == 200
+    assert again.json()["items"] == first.json()["items"] and again.json()["stale"]
+    # Never served: the error stays an explicit 503 with Retry-After.
+    other = client.get("/api/stats/prepared", params={"period": "30"})
+    assert other.status_code == 503 and other.headers["retry-after"]

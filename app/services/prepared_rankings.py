@@ -31,7 +31,8 @@ INTERVALS = {period: 60 for period in PERIODS}
 # Beyond this many changed rows, recount the period instead of applying changes.
 REBUILD_ABOVE = 20000
 POLL_SECONDS = 5
-BATCH = 2000
+# Rows per write transaction: the write lock is never held for long on a slow disk.
+BATCH = 500
 PAUSE_SECONDS = 0.05
 logger = logging.getLogger(__name__)
 
@@ -138,7 +139,7 @@ def cleanup(factory):
                 obsolete = (
                     select(RankingCount.id)
                     .where(RankingCount.period == period, RankingCount.generation == generation)
-                    .limit(5000)
+                    .limit(BATCH)
                 )
                 result = db.execute(delete(RankingCount).where(RankingCount.id.in_(obsolete)))
                 db.commit()
@@ -231,8 +232,10 @@ def _changes(db, period, state, cutoff, position):
     old = state.calculated_at
     keys = [RankingChange.station_id, RankingChange.track_id]
     keys += [RankingChange.artist, RankingChange.title]
+    # Views published before the journal existed (migration 0021) start from its
+    # beginning: every change since the migration is in it.
     journal = select(*keys, func.sum(RankingChange.delta)).where(
-        RankingChange.id > state.change_id,
+        RankingChange.id > (state.change_id or 0),
         RankingChange.id <= position,
         RankingChange.detected_at < old,
         *_visible(db, RankingChange),
@@ -311,7 +314,7 @@ def _apply(db, inserts, updates, deletes):
 
 def _incremental(state, revision, cutoff, sqlite):
     """Whether a period can move forward by its changes alone."""
-    if not sqlite or state is None or state.change_id is None:
+    if not sqlite or state is None:
         return False
     if state.exclusion_revision != revision or cutoff < state.calculated_at:
         return False
@@ -352,6 +355,7 @@ def _advance(factory, periods, cutoff):
             # Entries every period has applied are no longer needed.
             applied = [s.change_id for s in states.values()]
             if set(states) == set(PERIODS) and None not in applied:
+                # A view still without position may need every entry.
                 db.execute(delete(RankingChange).where(RankingChange.id <= min(applied)))
             db.commit()
         except BaseException:
@@ -391,7 +395,6 @@ def due(db, now=None):
         period
         for period in PERIODS
         if (state := states.get(period)) is None
-        or state.change_id is None
         or state.exclusion_revision != revision
         or (now - state.calculated_at).total_seconds() >= INTERVALS[period]
     ]
