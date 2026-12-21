@@ -81,9 +81,19 @@ if [[ -s "$release/youtube.key" ]]; then
 fi
 echo '[deploy] Starting services and waiting for health checks.'
 if ! compose up -d --wait --wait-timeout 420; then
-  compose logs --tail 80 >&2
-  echo 'Deployment failed. Backups retained; no automatic database downgrade.' >&2
-  exit 1
+  # A long migration keeps the API unhealthy past the wait, and Compose then leaves
+  # the workers stopped: wait for the API, then start them.
+  echo '[deploy] API not healthy yet (migration still running?): waiting up to 30 min.'
+  for _ in $(seq 1 180); do
+    status=$(docker inspect -f '{{.State.Health.Status}}' "$(compose ps -q api)" 2>/dev/null || true)
+    [[ $status == healthy ]] && break
+    sleep 10
+  done
+  if ! compose up -d --wait --wait-timeout 420; then
+    compose logs --tail 80 >&2
+    echo 'Deployment failed. Backups retained; no automatic database downgrade.' >&2
+    exit 1
+  fi
 fi
 if [[ -s "$release/lastfm.key" ]]; then
   # Optional provider: a failure is a GitHub warning with its status, not a failed deploy.

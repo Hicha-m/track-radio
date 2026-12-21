@@ -209,21 +209,41 @@ def public(match):
 
 
 async def discover(artist, title, db, key=None, refresh=False):
-    from datetime import UTC, datetime, timedelta
+    """Return the stored match, or search once within quota.
 
-    from sqlalchemy import or_, update
+    Database work runs in worker threads: a write waiting for SQLite's lock must not
+    hold the event loop, which serves every other request."""
+    import asyncio
+    from datetime import UTC, datetime
 
-    from app.models import ServiceQuota, YouTubeMatch
     from app.services.track_identity import identity
 
     key = key or identity(artist, title)
     now = datetime.now(UTC)
+    claim = await asyncio.to_thread(_claim_search, db, key, artist, title, now, refresh)
+    if "result" in claim:
+        return claim["result"]
+    try:
+        result = await search_remote(artist, title)
+    except HTTPException:
+        await asyncio.to_thread(_search_failed, db, key, claim, now)
+        raise
+    return await asyncio.to_thread(_store_search, db, key, claim, result, now)
+
+
+def _claim_search(db, key, artist, title, now, refresh):
+    from datetime import timedelta
+
+    from sqlalchemy import or_, update
+
+    from app.models import ServiceQuota, YouTubeMatch
+
     queue(db, key, artist, title)
     db.commit()
     db.expire_all()
     match = db.get(YouTubeMatch, key)
     if not refresh and match.status not in {"pending", "error"}:
-        return public(match)
+        return {"result": public(match)}
     if not settings.youtube_api_key.get_secret_value():
         raise HTTPException(503, "La recherche YouTube n’est pas encore configurée.")
     revision = match.revision
@@ -262,30 +282,45 @@ async def discover(artist, title, db, key=None, refresh=False):
             429, "Limite de recherches YouTube atteinte ou service en temporisation."
         )
     db.commit()  # No transaction/connection is held across network I/O.
-    try:
-        result = await search_remote(artist, title)
-    except HTTPException:
-        db.execute(
-            update(YouTubeMatch)
-            .where(YouTubeMatch.track_id == key, YouTubeMatch.revision == revision)
-            .values(
-                status=("matched" if previous_selected else "rejected") if manual else "error",
-                lease_until=None,
-                retry_at=now + timedelta(minutes=15),
-            )
+    return {"revision": revision, "manual": manual, "selected": previous_selected}
+
+
+def _search_failed(db, key, claim, now):
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from app.models import ServiceQuota, YouTubeMatch
+
+    manual, previous_selected = claim["manual"], claim["selected"]
+    db.execute(
+        update(YouTubeMatch)
+        .where(YouTubeMatch.track_id == key, YouTubeMatch.revision == claim["revision"])
+        .values(
+            status=("matched" if previous_selected else "rejected") if manual else "error",
+            lease_until=None,
+            retry_at=now + timedelta(minutes=15),
         )
-        db.execute(
-            update(ServiceQuota)
-            .where(ServiceQuota.name == "youtube")
-            .values(retry_at=now + timedelta(minutes=15))
-        )
-        db.commit()
-        raise
+    )
+    db.execute(
+        update(ServiceQuota)
+        .where(ServiceQuota.name == "youtube")
+        .values(retry_at=now + timedelta(minutes=15))
+    )
+    db.commit()
+
+
+def _store_search(db, key, claim, result, now):
+    from sqlalchemy import update
+
+    from app.models import YouTubeMatch
+
+    manual, previous_selected = claim["manual"], claim["selected"]
     # A manual choice made during the request always wins.
     candidates = result["candidates"]
     db.execute(
         update(YouTubeMatch)
-        .where(YouTubeMatch.track_id == key, YouTubeMatch.revision == revision)
+        .where(YouTubeMatch.track_id == key, YouTubeMatch.revision == claim["revision"])
         .values(
             status=("matched" if previous_selected else "rejected") if manual else result["status"],
             candidates=candidates,
@@ -297,7 +332,7 @@ async def discover(artist, title, db, key=None, refresh=False):
             else None,
             lease_until=None,
             retry_at=None,
-            revision=revision + 1,
+            revision=claim["revision"] + 1,
         )
     )
     db.commit()

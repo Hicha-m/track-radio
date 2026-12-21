@@ -35,10 +35,21 @@ Db = Annotated[Session, Depends(get_db)]
 async def youtube_video(
     key: str, request: Request, db: Db, exclusions: str = Query("", max_length=12000)
 ):
+    import asyncio
+
+    from app.services.youtube import discover
+
+    # SQLite reads run in a worker thread, never on the event loop.
+    artist, title = await asyncio.to_thread(visible_recording, request, db, key, exclusions)
+    result = await discover(artist, title, db, key)
+    await asyncio.to_thread(video_visible, request, db, artist, title)
+    return result
+
+
+def visible_recording(request, db, key, exclusions):
     import json
 
     from app.services.exclusions import normalized_pair
-    from app.services.youtube import discover
 
     recording = db.get(TrackMetadata, key) or db.scalar(
         select(Play).where(Play.track_id == key).limit(1)
@@ -58,9 +69,7 @@ async def youtube_video(
         raise HTTPException(404, "Musique introuvable.")
     artist, title = recording.artist, recording.title
     db.commit()
-    result = await discover(artist, title, db, key)
-    video_visible(request, db, artist, title)
-    return result
+    return artist, title
 
 
 def video_visible(request, db, artist, title):
@@ -695,14 +704,21 @@ _preview_cache = OrderedDict()
 
 @router.get("/{key}/preview")
 async def preview(key: str, request: Request, db: Db):
-    entry = find(db, key)
-    video_visible(request, db, entry.artist, entry.title)
-    selected = dict(entry.selected or {})
-    db.commit()
+    import asyncio
+
+    def selected_version():
+        entry = find(db, key)
+        video_visible(request, db, entry.artist, entry.title)
+        selected = dict(entry.selected or {})
+        db.commit()
+        return entry.artist, entry.title, selected
+
+    # SQLite reads run in a worker thread, never on the event loop.
+    artist, title, selected = await asyncio.to_thread(selected_version)
     if not selected:
         raise HTTPException(404, "Aucune version validée.")
     result = await recording_preview(selected)
-    video_visible(request, db, entry.artist, entry.title)
+    await asyncio.to_thread(video_visible, request, db, artist, title)
     return result
 
 
