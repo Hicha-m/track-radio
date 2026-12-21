@@ -688,3 +688,66 @@ def test_blacklist_titles_are_found_before_taking_the_write_lock(db, history, mo
     assert refresh(factory(db), later) == []
     assert under_lock == [False] * len(PERIODS)
     assert snapshot(db, later) == expected(db, later)
+
+
+def test_loop_keeps_views_moving_while_a_recount_runs_in_the_background(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.database import make_engine
+    from app.models import Base, RankingExclusion
+    from app.services import prepared_rankings
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'loop.db'}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+    with sessions() as db:
+        station = Station(name="Radio", slug="radio", stream_url="https://example.test")
+        db.add(station)
+        db.flush()
+        for minutes in (1, 90, 3000):
+            at = now - timedelta(minutes=minutes)
+            db.add(
+                Play(
+                    station_id=station.id,
+                    artist="Artist",
+                    title="Song",
+                    detected_at=at,
+                    last_seen_at=at,
+                    source="json",
+                    raw_metadata="song",
+                )
+            )
+        db.commit()
+    refresh(sessions, now - timedelta(seconds=5))
+    with sessions() as db:
+        # A blacklist the view does not match: it needs a recount.
+        db.add(RankingExclusion(period="all", id="x", artist_normalized="", title_normalized="x"))
+        db.commit()
+        before = {s.period: s.calculated_at for s in db.scalars(select(RankingState))}
+    release, recounts = threading.Event(), []
+
+    def slow_recount(factory, period):
+        recounts.append(period)
+        release.wait(10)
+
+    monkeypatch.setattr(prepared_rankings, "_recount_now", slow_recount)
+    monkeypatch.setattr(prepared_rankings, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(prepared_rankings, "INTERVALS", {p: 0 for p in PERIODS})
+
+    async def run():
+        task = asyncio.create_task(prepared_rankings.loop(sessions))
+        await asyncio.sleep(2.5)
+        release.set()
+        task.cancel()
+
+    asyncio.run(run())
+    with sessions() as db:
+        after = {s.period: s.calculated_at for s in db.scalars(select(RankingState))}
+    assert recounts == ["all"]
+    assert all(after[p] > before[p] for p in ("1", "7", "30"))
+    assert after["all"] == before["all"]
+    engine.dispose()

@@ -172,10 +172,12 @@ def cleanup(factory):
                     .where(RankingCount.period == period, RankingCount.generation == generation)
                     .limit(BATCH)
                 )
+                started = time.monotonic()
                 result = db.execute(delete(RankingCount).where(RankingCount.id.in_(obsolete)))
                 db.commit()
                 if result.rowcount == 0:
                     break
+                time.sleep(max(PAUSE_SECONDS, time.monotonic() - started))
 
 
 def stale_after(period):
@@ -250,10 +252,12 @@ def _recount(factory, period, cutoff, generation):
                 }
             )
             if len(batch) == BATCH:
+                started = time.monotonic()
                 _write(factory, batch)
                 batch = []
-                # Leave the disk to visitors between batches: recounts are rare.
-                time.sleep(PAUSE_SECONDS)
+                # At most half of the disk and of the write lock: recounts are rare
+                # and run in the background, visitors and collection come first.
+                time.sleep(max(PAUSE_SECONDS, time.monotonic() - started))
         _write(factory, batch)
         source_db.rollback()
     with factory() as writer:
@@ -513,6 +517,12 @@ def _incremental(state, cutoff, sqlite):
     return not days or (cutoff - state.calculated_at) * 2 < timedelta(days=days)
 
 
+def _needs_recount(recount, period, reason):
+    # The reason only, never titles: logs may be shared.
+    logger.warning("Classement %s à recompter : %s", period, reason)
+    recount.append(period)
+
+
 def _advance(factory, periods, cutoff):
     """Apply the changes of every period that allows it, in one short transaction.
 
@@ -533,11 +543,11 @@ def _advance(factory, periods, cutoff):
             for period in periods:
                 state = states.get(period)
                 if not _incremental(state, cutoff, True):
-                    recount.append(period)
+                    _needs_recount(recount, period, "no view or interruption too long")
                     continue
                 applied = _applied(db, period)
                 if _revision(applied) != state.exclusion_revision:
-                    recount.append(period)
+                    _needs_recount(recount, period, "blacklist applied to the view unknown")
                     continue
                 before, after = set(applied.values()), set(blacklist.values())
                 deltas = _changes(db, period, state, cutoff, position, before, after)
@@ -552,7 +562,9 @@ def _advance(factory, periods, cutoff):
                     if pairs != before - after:
                         continue  # The blacklist moved since it was read: next pass.
                     if counts is None:
-                        recount.append(period)
+                        _needs_recount(
+                            recount, period, "restored title with plays without identity"
+                        )
                         continue
                     for key, count in counts.items():
                         _add(deltas, *key, count)
@@ -568,17 +580,16 @@ def _advance(factory, periods, cutoff):
                     for row in late:
                         _add(deltas, *row)
                 if deltas is None:
-                    recount.append(period)
+                    _needs_recount(recount, period, "too many changes")
                     continue
                 deltas = {key: value for key, value in deltas.items() if value}
                 if len(deltas) > REBUILD_ABOVE:
-                    recount.append(period)
+                    _needs_recount(recount, period, "too many changes")
                     continue
                 try:
                     _apply(db, *_plan(db, period, state.generation, deltas))
                 except Inconsistent:
-                    logger.warning("Classement %s incohérent : recomptage complet", period)
-                    recount.append(period)
+                    _needs_recount(recount, period, "a count would become negative")
                     continue
                 state.calculated_at, state.change_id = cutoff, position
                 if state.exclusion_revision != revision:
@@ -599,19 +610,19 @@ def _advance(factory, periods, cutoff):
 def refresh(factory, now=None, periods=None, recount_limit=None):
     """Bring the given periods (all by default) up to date at one exact cutoff.
 
-    Periods move forward by their changes; those that cannot (first use, blacklist
-    change, long interruption) are recounted, at most `recount_limit` per call."""
+    Periods move forward by their changes; those that cannot (first use, long
+    interruption, inconsistency) are recounted, at most `recount_limit` per call.
+    Returns every period that needs a recount."""
     cutoff = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None, microsecond=0)
     selected = list(PERIODS if periods is None else periods)
     recount = _advance(factory, selected, cutoff)
-    if recount_limit is not None:
-        recount = recount[:recount_limit]
+    executed = recount if recount_limit is None else recount[:recount_limit]
     generation = uuid4().hex
     try:
-        for period in recount:
+        for period in executed:
             _recount(factory, period, cutoff, generation)
     finally:
-        if recount:
+        if executed:
             # The replaced generation, or the rows of one that was not published.
             cleanup(factory)
     return recount
@@ -761,7 +772,26 @@ def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=
     }
 
 
+def _due_now(factory):
+    with factory() as db:
+        return due(db)
+
+
+def _recount_now(factory, period):
+    cutoff = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    try:
+        published = _recount(factory, period, cutoff, uuid4().hex)
+    finally:
+        cleanup(factory)
+    logger.info("Classement %s recompté%s", period, "" if published else " (non publié)")
+
+
 async def loop(factory):
+    """Every few seconds, move the due views forward by their changes.
+
+    Recounts and the removal of old rows run in a background task, one at a time:
+    on a small server they take many minutes, during which the other views keep
+    moving. A view awaiting its recount keeps its published counts."""
     from sqlalchemy.orm import sessionmaker
 
     from app.database import make_engine
@@ -771,15 +801,39 @@ async def loop(factory):
     with factory() as db:
         ranking_engine = make_engine(db.get_bind().url.render_as_string(hide_password=False))
     ranking_factory = sessionmaker(bind=ranking_engine, expire_on_commit=False)
-    try:
-        await asyncio.to_thread(cleanup, ranking_factory)
-    except Exception:
-        logger.warning("Nettoyage des classements préparés indisponible")
-    while True:
+    pending = set()
+
+    async def background(work, *args):
         try:
-            await asyncio.to_thread(refresh_due, ranking_factory)
-        except Exception:
+            await asyncio.to_thread(work, ranking_factory, *args)
+        except Exception as error:
+            logger.warning("Tâche de fond des classements interrompue (%s)", type(error).__name__)
+
+    task = asyncio.create_task(background(cleanup))
+    while True:
+        started = time.monotonic()
+        try:
+            periods = [p for p in await asyncio.to_thread(_due_now, ranking_factory)]
+            active = [p for p in periods if p not in pending]
+            if active:
+                pending.update(await asyncio.to_thread(refresh, ranking_factory, None, active, 0))
+            if pending and task.done():
+                period = next(p for p in PERIODS if p in pending)
+
+                async def recount(period=period):
+                    try:
+                        await background(_recount_now, period)
+                    finally:
+                        pending.discard(period)
+
+                task = asyncio.create_task(recount())
+        except Exception as error:
             logger.warning(
-                "Préparation du classement indisponible ; nouvel essai dans %s s", POLL_SECONDS
+                "Préparation du classement indisponible (%s) ; nouvel essai dans %s s",
+                type(error).__name__,
+                POLL_SECONDS,
             )
+        elapsed = time.monotonic() - started
+        if elapsed > 10:
+            logger.warning("Actualisation des classements lente : %.0f s", elapsed)
         await asyncio.sleep(POLL_SECONDS)
