@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from pydantic import BaseModel, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 from sqlalchemy import and_, func, or_, select
 
 from app.models import GlobalExclusion, Play
@@ -21,7 +21,11 @@ _tracks = TypeAdapter(list[HiddenTrack])
 def canonical_exclusions(value):
     if not value:
         return ""
-    tracks = _tracks.validate_json(value)
+    try:
+        tracks = _tracks.validate_json(value)
+    except ValidationError:
+        # Never echo the visitor's input (it may not even be serializable: 1e309).
+        raise ValueError("Liste de titres masqués invalide.") from None
     if len(tracks) > 50:
         raise ValueError("Limiter la liste à 50 titres masqués.")
     unique = {normalized_pair(t.artist, t.title) for t in tracks}
