@@ -754,3 +754,50 @@ def test_loop_keeps_views_moving_while_a_recount_runs_in_the_background(tmp_path
     assert all(after[p] > before[p] for p in ("1", "7", "30"))
     assert after["all"] == before["all"]
     engine.dispose()
+
+
+def test_the_write_lock_only_covers_journal_entries_and_writes(db, history, monkeypatch):
+    """Reading plays on a slow disk takes seconds: never while other writers wait."""
+    from app.services import prepared_rankings
+
+    refresh(factory(db), NOW)
+    hide(db, "Artist", "Song")
+    statements, locked = [], []
+    original_lock, original_prepare = prepared_rankings._lock, prepared_rankings._prepare
+
+    def lock(db):
+        locked.append(True)
+        return original_lock(db)
+
+    def prepare(*args):
+        result = original_prepare(*args)
+        # The collector records a play between the snapshot and the write.
+        db.add(
+            Play(
+                station_id=history[0].id,
+                artist="Artist",
+                title="Meanwhile",
+                detected_at=NOW + timedelta(seconds=30),
+                last_seen_at=NOW + timedelta(seconds=30),
+                source="json",
+                raw_metadata="meanwhile",
+            )
+        )
+        db.commit()
+        return result
+
+    def capture(conn, cursor, statement, *args):
+        if locked:
+            statements.append(statement)
+
+    monkeypatch.setattr(prepared_rankings, "_lock", lock)
+    monkeypatch.setattr(prepared_rankings, "_prepare", prepare)
+    event.listen(db.get_bind(), "before_cursor_execute", capture)
+    later = NOW + timedelta(minutes=1)
+    try:
+        assert refresh(factory(db), later) == []
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture)
+    assert statements and not any("FROM plays" in sql for sql in statements)
+    assert snapshot(db, later) == expected(db, later)
+    assert any(t["title"] == "Meanwhile" for t in read(db, "1", 100, now=later)["items"])

@@ -457,3 +457,11 @@ défaut : la première lecture d’une vue après chaque publication dépassait 
 budget SQL interactif de 2 s (503). Elle utilise désormais le budget lourd (10 s),
 l’accueil embarque le dernier classement servi sans relecture, et les vues
 longues sont publiées moins souvent (2, 10 et 30 min pour 7 j, 30 j et tout).
+
+Le déploiement suivant a échoué sur la vérification YouTube (`OperationalError`) :
+une passe du préparateur (11 à 23 s en production, conteneur du collecteur à 100 %
+de son quota) se faisait presque entièrement sous le verrou d’écriture, pris dès
+le début ; les autres écritures, qui attendent au plus 5 s, échouaient. La passe
+lit désormais tout dans un instantané sans verrou, puis n’ajoute sous le verrou
+que les entrées journalisées entre-temps avant d’écrire (test : aucune lecture de
+`plays` sous le verrou, passage inséré entre les deux phases bien compté).

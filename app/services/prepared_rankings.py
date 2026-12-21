@@ -225,11 +225,7 @@ def _recount(factory, period, cutoff, generation):
     The new generation is written aside in short batches, then published atomically
     if neither the blacklist nor the published view changed meanwhile."""
     with factory() as source_db:
-        connection = source_db.connection()
-        if connection.dialect.name == "sqlite":
-            raw = connection.connection.driver_connection
-            if not raw.in_transaction:
-                connection.exec_driver_sql("BEGIN")
+        _snapshot(source_db)
         # Read in the snapshot of the counts: later changes are applied afterwards.
         blacklist = _blacklist(source_db)
         revision = _revision(blacklist)
@@ -422,52 +418,11 @@ def _restored_counts(db, period, end, pairs):
     return counts
 
 
-def _blacklist_changes(factory, periods):
-    """What a blacklist change needs, read before taking the write lock.
-
-    Returns {period: {"hidden": (pairs, keys), "restored": (pairs, position, counts)}};
-    counts is None when the plays of a title cannot all be found by identity (plays
-    recorded without one)."""
-    with factory() as db:
-        connection = db.connection()
-        if connection.dialect.name == "sqlite":
-            raw = connection.connection.driver_connection
-            if not raw.in_transaction:
-                connection.exec_driver_sql("BEGIN")
-        position = journal_position(db)
-        blacklist = _blacklist(db)
-        current, revision = set(blacklist.values()), _revision(blacklist)
-        states = {s.period: s for s in db.scalars(select(RankingState))}
-        anonymous = None
-        result = {}
-        for period in periods:
-            state = states.get(period)
-            if state is None or state.exclusion_revision == revision:
-                continue
-            applied = set(_applied(db, period).values())
-            work = {}
-            hidden = frozenset(current - applied)
-            if hidden:
-                work["hidden"] = (hidden, _hidden_keys(db, period, state.generation, hidden))
-            restored = frozenset(applied - current)
-            if restored:
-                if anonymous is None:
-                    anonymous = db.scalar(select(Play.id).where(Play.track_id.is_(None)).limit(1))
-                counts = (
-                    None
-                    if anonymous is not None
-                    else _restored_counts(db, period, state.calculated_at, restored)
-                )
-                work["restored"] = (restored, position, counts)
-            result[period] = work
-        db.rollback()
-        return result
-
-
-def _plan(db, period, generation, deltas):
-    """Rows to insert, update and delete; refuses changes giving a negative count."""
-    inserts, updates, deletes = [], [], []
-    for (station_id, track_id, artist, title), delta in deltas.items():
+def _lookup(db, period, generation, keys):
+    """Published rows of these keys: {key: (row id, plays)}."""
+    found = {}
+    for key in keys:
+        station_id, track_id, artist, title = key
         row = db.execute(
             select(RankingCount.id, RankingCount.plays).where(
                 RankingCount.period == period,
@@ -478,25 +433,37 @@ def _plan(db, period, generation, deltas):
                 RankingCount.title == title,
             )
         ).first()
-        plays = (row.plays if row else 0) + delta
+        if row is not None:
+            found[key] = (row.id, row.plays)
+    return found
+
+
+def _plan(period, generation, deltas, rows):
+    """Rows to insert, update and delete; refuses changes giving a negative count."""
+    inserts, updates, deletes = [], [], []
+    for key, delta in deltas.items():
+        station_id, track_id, artist, title = key
+        row_id, published = rows.get(key, (None, 0))
+        plays = published + delta
         if plays < 0:
             raise Inconsistent(period)
-        if row is None:
-            inserts.append(
-                {
-                    "period": period,
-                    "generation": generation,
-                    "station_id": station_id,
-                    "track_id": track_id,
-                    "artist": artist,
-                    "title": title,
-                    "plays": plays,
-                }
-            )
+        if row_id is None:
+            if plays:
+                inserts.append(
+                    {
+                        "period": period,
+                        "generation": generation,
+                        "station_id": station_id,
+                        "track_id": track_id,
+                        "artist": artist,
+                        "title": title,
+                        "plays": plays,
+                    }
+                )
         elif plays == 0:
-            deletes.append(row.id)
+            deletes.append(row_id)
         else:
-            updates.append({"id": row.id, "plays": plays})
+            updates.append({"id": row_id, "plays": plays})
     return inserts, updates, deletes
 
 
@@ -524,76 +491,117 @@ def _needs_recount(recount, period, reason):
     recount.append(period)
 
 
-def _advance(factory, periods, cutoff):
-    """Apply the changes of every period that allows it, in one short transaction.
+def _snapshot(db):
+    connection = db.connection()
+    if connection.dialect.name == "sqlite":
+        raw = connection.connection.driver_connection
+        if not raw.in_transaction:
+            connection.exec_driver_sql("BEGIN")
 
-    A blacklist change is applied to the titles it concerns. Returns the periods
-    that need a full recount instead."""
+
+def _published(state):
+    return (state.generation, state.calculated_at, state.change_id, state.exclusion_revision)
+
+
+def _prepare(factory, periods, cutoff):
+    """Everything a pass writes, read in one snapshot without the write lock.
+
+    On a slow disk this takes seconds; the collector, which waits at most 5 s for
+    the lock, must not wait for it. Returns (position, revision, blacklist, plans,
+    periods to recount)."""
+    with factory() as db:
+        _snapshot(db)
+        position = journal_position(db)
+        blacklist = _blacklist(db)
+        revision = _revision(blacklist)
+        after = set(blacklist.values())
+        states = {s.period: s for s in db.scalars(select(RankingState))}
+        plans, recount, anonymous = {}, [], None
+        for period in periods:
+            state = states.get(period)
+            if not _incremental(state, cutoff, True):
+                _needs_recount(recount, period, "no view or interruption too long")
+                continue
+            applied = _applied(db, period)
+            if _revision(applied) != state.exclusion_revision:
+                _needs_recount(recount, period, "blacklist applied to the view unknown")
+                continue
+            before = set(applied.values())
+            deltas = _changes(db, period, state, cutoff, position, before, after)
+            if deltas is None:
+                _needs_recount(recount, period, "too many changes")
+                continue
+            if after - before:
+                keys = _hidden_keys(db, period, state.generation, after - before)
+                _hide(db, period, state.generation, keys, deltas)
+            if before - after:
+                if anonymous is None:
+                    anonymous = db.scalar(select(Play.id).where(Play.track_id.is_(None)).limit(1))
+                counts = (
+                    None
+                    if anonymous is not None
+                    else _restored_counts(db, period, state.calculated_at, before - after)
+                )
+                if counts is None:
+                    _needs_recount(recount, period, "restored title with plays without identity")
+                    continue
+                # Read in the same snapshot as the journal: nothing is counted twice.
+                for key, count in counts.items():
+                    _add(deltas, *key, count)
+            deltas = {key: value for key, value in deltas.items() if value}
+            if len(deltas) > REBUILD_ABOVE:
+                _needs_recount(recount, period, "too many changes")
+                continue
+            plans[period] = {
+                "state": _published(state),
+                "deltas": deltas,
+                "rows": _lookup(db, period, state.generation, deltas),
+                "blacklist_changed": state.exclusion_revision != revision,
+            }
+        db.rollback()
+    return position, revision, blacklist, plans, recount
+
+
+def _advance(factory, periods, cutoff):
+    """Apply the changes of every period that allows it.
+
+    Reads happen in a snapshot first; the write transaction then only adds the few
+    changes journaled meanwhile and writes. Returns the periods that need a full
+    recount instead."""
     with factory() as probe:
         if not _sqlite(probe):
             return list(periods)
-    prepared = _blacklist_changes(factory, periods)
+    position, revision, blacklist, plans, recount = _prepare(factory, periods, cutoff)
+    if not plans:
+        return recount
     with factory() as db:
         _lock(db)
-        blacklist = _blacklist(db)
-        revision = _revision(blacklist)
-        position = journal_position(db)
-        states = {s.period: s for s in db.scalars(select(RankingState))}
-        recount = []
         try:
-            for period in periods:
+            if _revision(_blacklist(db)) != revision:
+                db.rollback()  # The blacklist moved since it was read: next pass.
+                return recount
+            latest = journal_position(db)
+            states = {s.period: s for s in db.scalars(select(RankingState))}
+            visible = _visibility(set(blacklist.values()))
+            for period, plan in plans.items():
                 state = states.get(period)
-                if not _incremental(state, cutoff, True):
-                    _needs_recount(recount, period, "no view or interruption too long")
+                if state is None or _published(state) != plan["state"]:
                     continue
-                applied = _applied(db, period)
-                if _revision(applied) != state.exclusion_revision:
-                    _needs_recount(recount, period, "blacklist applied to the view unknown")
-                    continue
-                before, after = set(applied.values()), set(blacklist.values())
-                deltas = _changes(db, period, state, cutoff, position, before, after)
-                work = prepared.get(period, {})
-                if deltas is not None and after - before:
-                    pairs, keys = work.get("hidden", (None, None))
-                    if pairs != after - before:
-                        continue  # The blacklist moved since it was read: next pass.
-                    _hide(db, period, state.generation, keys, deltas)
-                if deltas is not None and before - after:
-                    pairs, read_at, counts = work.get("restored", (None, None, None))
-                    if pairs != before - after:
-                        continue  # The blacklist moved since it was read: next pass.
-                    if counts is None:
-                        _needs_recount(
-                            recount, period, "restored title with plays without identity"
-                        )
-                        continue
-                    for key, count in counts.items():
-                        _add(deltas, *key, count)
-                    # Changes to these titles journaled after their plays were read.
-                    late = _journal(
-                        db,
-                        period,
-                        state.calculated_at,
-                        read_at,
-                        position,
-                        lambda a, t, pairs=pairs: normalized_pair(a, t) in pairs,
-                    )
-                    for row in late:
-                        _add(deltas, *row)
-                if deltas is None:
-                    _needs_recount(recount, period, "too many changes")
-                    continue
+                deltas = Counter(plan["deltas"])
+                # Changes journaled since the snapshot, within the new window.
+                for row in _journal(db, period, cutoff, position, latest, visible):
+                    _add(deltas, *row)
                 deltas = {key: value for key, value in deltas.items() if value}
-                if len(deltas) > REBUILD_ABOVE:
-                    _needs_recount(recount, period, "too many changes")
-                    continue
+                rows = dict(plan["rows"])
+                missing = [key for key in deltas if key not in plan["deltas"]]
+                rows.update(_lookup(db, period, state.generation, missing))
                 try:
-                    _apply(db, *_plan(db, period, state.generation, deltas))
+                    _apply(db, *_plan(period, state.generation, deltas, rows))
                 except Inconsistent:
                     _needs_recount(recount, period, "a count would become negative")
                     continue
-                state.calculated_at, state.change_id = cutoff, position
-                if state.exclusion_revision != revision:
+                state.calculated_at, state.change_id = cutoff, latest
+                if plan["blacklist_changed"]:
                     state.exclusion_revision = revision
                     _record_blacklist(db, period, blacklist)
             # Entries every period has applied are no longer needed.
@@ -605,7 +613,7 @@ def _advance(factory, periods, cutoff):
         except BaseException:
             db.rollback()
             raise
-        return recount
+    return recount
 
 
 def refresh(factory, now=None, periods=None, recount_limit=None):
