@@ -217,7 +217,7 @@ Sources : [modèles](app/models.py), [base](app/database.py), [migrations](migra
 
 | Cache existant | Portée | Limite et expiration dans le code |
 | --- | --- | --- |
-| Classements courants préparés | SQLite, partagés entre API et worker | Avancés chaque minute par les seuls changements (journal et passages entrant ou sortant de la fenêtre) ; recomptés en entier au premier usage et après un changement de blacklist ; heure et révision d’exclusions vérifiées |
+| Classements courants préparés | SQLite, partagés entre API et worker | Avancés par les seuls changements (journal, passages entrant ou sortant de la fenêtre, titres masqués ou rétablis) : 1 min (24 h), 2 min (7 j), 10 min (30 j), 30 min (tout) ; recomptés en entier seulement au premier usage ou en cas d’incohérence ; lecture calculée une fois par publication puis gardée en mémoire |
 | Résultat d’un classement préparé | Mémoire du processus API | 256 entrées ; réutilisé tant que la période n’est pas republiée et que la révision de blacklist ne change pas |
 | Classement particulier `cached_top` | Mémoire du processus API | 64 entrées ; 30 s par défaut, paramétrables |
 | Statistiques détaillées | Mémoire du processus API | 64 entrées ; 30 s |
@@ -352,7 +352,7 @@ Depuis la migration 0021, les compteurs horaires `play_counts` (une ligne par
 passage ou presque, un tiers de la base) sont remplacés par un journal
 `ranking_changes` : des triggers SQLite y inscrivent chaque passage inséré,
 supprimé ou dont la clé de classement (radio, identité, artiste, titre, date)
-change. Chaque minute, en une transaction d’écriture courte, chaque période
+change. À sa cadence, en une transaction d’écriture courte, chaque période
 applique les entrées du journal postérieures à sa position (`change_id`) qui
 tombent dans sa fenêtre publiée, puis déplace la fenêtre : les passages de
 `[ancienne fin, nouvelle fin)` entrent, ceux de `[ancien début, nouveau début)`
@@ -378,7 +378,7 @@ par lots puis la publie atomiquement. Recomptages et nettoyage tournent dans une
 tâche de fond, une période à la fois et à mi-régime (pause égale au temps de
 chaque lot) ; les autres périodes continuent d’avancer chaque minute et la raison
 de chaque recomptage est journalisée. Une réponse est signalée en retard
-(`stale`) au-delà de deux minutes.
+(`stale`) au-delà de deux cadences, au moins 60 s.
 
 Si la blacklist change avant la republication, le lecteur applique aussitôt les
 exclusions globales à la lecture au lieu de répondre `503` : la réponse porte

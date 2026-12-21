@@ -130,3 +130,46 @@ def test_a_slow_prepared_read_serves_the_last_view_instead_of_an_error(db, clien
     # Never served: the error stays an explicit 503 with Retry-After.
     other = client.get("/api/stats/prepared", params={"period": "30"})
     assert other.status_code == 503 and other.headers["retry-after"]
+
+
+def test_home_page_reuses_the_last_served_ranking_without_reading_counts(db, client):
+    from app import main
+
+    station = Station(name="Radio", slug="radio", stream_url="https://example.com")
+    db.add(station)
+    db.flush()
+    now = datetime.now(UTC)
+    db.add(
+        Play(
+            station_id=station.id,
+            artist="Artist",
+            title="Song",
+            detected_at=now - timedelta(minutes=1),
+            last_seen_at=now,
+            source="json",
+            raw_metadata="song",
+        )
+    )
+    db.commit()
+
+    @contextmanager
+    def sessions():
+        yield db
+
+    from app.services.prepared_rankings import refresh
+
+    refresh(sessions)
+    main._served.clear()
+    assert client.get("/api/stats/prepared", params={"period": "7"}).json()["items"]
+    statements = []
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    event.listen(db.get_bind(), "before_cursor_execute", capture)
+    try:
+        page = client.get("/", params={"days": "7"})
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture)
+    assert page.status_code == 200 and "Song" in page.text
+    assert not any("ranking_counts" in sql for sql in statements)

@@ -354,10 +354,13 @@ def test_periods_follow_their_cadence_and_a_blacklist_change_refreshes_all(db, h
         refresh_due(factory(db), NOW)
     assert db.scalar(select(func.count()).select_from(RankingState)) == len(PERIODS)
     assert due(db, NOW + timedelta(seconds=INTERVALS["1"] - 1)) == []
-    assert due(db, NOW + timedelta(seconds=INTERVALS["1"])) == list(PERIODS)
+    assert due(db, NOW + timedelta(seconds=INTERVALS["1"])) == ["1"]
+    assert due(db, NOW + timedelta(seconds=INTERVALS["7"])) == ["1", "7"]
+    assert due(db, NOW + timedelta(seconds=INTERVALS["30"])) == ["1", "7", "30"]
+    assert due(db, NOW + timedelta(seconds=INTERVALS["all"])) == list(PERIODS)
     refresh_due(factory(db), NOW + timedelta(seconds=INTERVALS["1"]))
     assert read(db, "1", 1)["calculated_at"] == NOW + timedelta(seconds=INTERVALS["1"])
-    assert read(db, "all", 1)["calculated_at"] == NOW + timedelta(seconds=INTERVALS["1"])
+    assert read(db, "all", 1)["calculated_at"] == NOW
     artist, title = normalized_pair("Artist", "Song")
     db.add(
         GlobalExclusion(
