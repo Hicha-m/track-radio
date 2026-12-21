@@ -61,3 +61,46 @@ def client(db):
     with TestClient(app) as result:
         yield result
     app.dependency_overrides.clear()
+
+
+LAYERS = {
+    "integration",
+    "budget",
+    "contract",
+    "fuzz",
+    "security",
+    "integrity",
+    "smoke",
+    "acceptance",
+    "e2e",
+}
+
+
+def pytest_collection_modifyitems(config, items):
+    """Each folder is a layer of the test pyramid; tests at the root are unit tests."""
+    root = config.rootpath / "tests"
+    for item in items:
+        parts = item.path.relative_to(root).parts
+        layer = parts[0] if len(parts) > 1 and parts[0] in LAYERS else "unit"
+        item.add_marker(getattr(pytest.mark, layer))
+
+
+@pytest.fixture
+def migrated(tmp_path, monkeypatch):
+    """A file database built by the real migrations, with its sessions.
+
+    Unlike `db` (create_all in memory), it has the production schema, triggers,
+    WAL and pools: what integration tests need."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.orm import sessionmaker
+
+    from app.config import settings
+    from app.database import make_engine
+
+    url = f"sqlite:///{tmp_path / 'radio.db'}"
+    monkeypatch.setattr(settings, "database_url", url)
+    command.upgrade(Config("alembic.ini"), "head")
+    engine = make_engine(url, pool_size=4, max_overflow=2)
+    yield sessionmaker(bind=engine, expire_on_commit=False)
+    engine.dispose()

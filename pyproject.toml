@@ -23,12 +23,45 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==9.1.1", "pytest-cov>=6,<8", "ruff==0.17.1", "pip-audit==2.10.1"]
+dev = [
+  "hypothesis==6.151.5",
+  "pip-audit==2.10.1",
+  "playwright==1.66.1",
+  "pytest==9.1.1",
+  "pytest-cov>=6,<8",
+  "ruff==0.17.1",
+]
 postgres = ["psycopg[binary]>=3.2.4,<4"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Each folder of tests/ is a layer of the test pyramid (docs/tests.md); its marker
+# is set by tests/conftest.py, so `pytest -m <layer>` runs one layer.
+markers = [
+  "unit: isolated functions and components (tests/*.py)",
+  "integration: modules, migrated database and processes together (tests/integration)",
+  "budget: SQL cost independent of the history size (tests/budget)",
+  "contract: response shapes the browser relies on (tests/contract)",
+  "fuzz: random, invalid and extreme inputs (tests/fuzz)",
+  "security: attacks and access control (tests/security)",
+  "integrity: data neither lost nor altered (tests/integrity)",
+  "smoke: the application starts and answers its basic routes (tests/smoke)",
+  "acceptance: product acceptance criteria (tests/acceptance)",
+  "e2e: complete journeys in a real browser (tests/e2e)",
+  "regression: written for an incident; never remove them",
+  "sanity: fast checks of the latest fixes, after a deployment or a patch",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+# Lower only with a written reason: coverage below this fails CI.
+fail_under = 89
+show_missing = true
+skip_covered = true
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -41,5 +74,17 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP"]
+# S: flake8-bandit, static security analysis (SAST) of every change.
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, use fixed fake secrets, temporary paths and subprocesses they start.
+"tests/**" = ["S101", "S102", "S105", "S106", "S108", "S311", "S603", "S607", "S608"]
+# Measurement tools run fixed local commands and seeded, non-cryptographic draws.
+"scripts/perf/**" = ["S311", "S603"]
+"scripts/loadtest/**" = ["S603", "S607"]
+# SQL built from constants (trigger DDL) or quoted schema names, never outside input.
+"app/services/play_counts.py" = ["S608"]
+"app/services/ranking_changes.py" = ["S608"]
+"scripts/backup_sqlite.py" = ["S608"]
 

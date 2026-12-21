@@ -12,8 +12,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  plan:
+    # A deployment stops collection and copies the database (≈ 45 min, site slow for
+    # about 20): it runs only when what production executes has changed.
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.decide.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Compare with the revision production runs
+        id: decide
+        run: bash scripts/deploy_needed.sh https://radio.hicham.dpdns.org >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: plan
+    if: ${{ needs.plan.outputs.deploy == 'true' }}
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.publish.outputs.digest }}
