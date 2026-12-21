@@ -26,7 +26,9 @@ jobs:
       - run: pip install --no-deps -e .
       - run: ruff check .
       - run: ruff format --check .
-      - run: python -m pytest --cov=app --cov-report=term-missing
+      # Unit, integration, budget, contract, fuzz, security, integrity, smoke and
+      # acceptance layers, with coverage (threshold in pyproject.toml); E2E below.
+      - run: python -m pytest -m "not e2e" --cov=app --cov-report=term-missing
       - run: python scripts/stations.py --check
       - run: pip-audit --require-hashes -r requirements.lock
       - run: pip-audit --require-hashes -r requirements-dev.lock
@@ -40,6 +42,23 @@ jobs:
           python scripts/seed.py
           alembic downgrade 0001
           alembic upgrade head
+  e2e:
+    # Complete journeys in Chromium, desktop and mobile (tests/browser_*.py).
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - run: pip install --no-deps -e .
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -m e2e -v
+
   docker:
     needs: test
     runs-on: ubuntu-latest
@@ -64,3 +83,15 @@ jobs:
           # Smoke test of the image itself: fresh database, rankings still preparing.
           python3 scripts/smoke.py http://127.0.0.1:8080 --revision "$GITHUB_SHA" \
             --allow-preparing --max-seconds 5
+          # DAST: OWASP ZAP spiders and passively scans the running image.
+          mkdir -m 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://127.0.0.1:8080 \
+            -m 2 -I -J zap-report.json -r zap-report.html
+          python3 scripts/security/zap_verdict.py zap/zap-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: zap/
+          retention-days: 14

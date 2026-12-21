@@ -65,6 +65,10 @@ with tempfile.TemporaryDirectory(prefix="radio-exports-") as directory:
             )
         )
         db.commit()
+    # The home ranking is prepared by the production refresher, as on the server.
+    from tests.browser_prepared import start
+
+    start(SessionLocal)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -100,7 +104,8 @@ with tempfile.TemporaryDirectory(prefix="radio-exports-") as directory:
                         page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
                         base = f"http://127.0.0.1:{port}"
                         page.goto(f"{base}/?station_id={station_id}&days=all")
-                        expect(page.locator("#chart-status")).to_contain_text("Top")
+                        # The ranking is loaded once its date is shown (fr: "Classement calculé").
+                        expect(page.locator("#chart-status")).to_contain_text("Classement calculé")
                         assert page.locator("[data-export-format]").count() == 0
                         # Apply the global blacklist through the real admin route.
                         response = page.request.post(

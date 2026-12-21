@@ -41,7 +41,7 @@ def db():
 
 @pytest.fixture
 def client(db):
-    from app import main
+    from app import artwork_api, main
     from app.database import get_db, get_explore_db, get_heavy_db
     from app.main import app
     from app.services import prepared_rankings
@@ -53,6 +53,7 @@ def client(db):
     # Per-process caches would otherwise carry one test's rankings into the next.
     main._served.clear()
     prepared_rankings._results.clear()
+    artwork_api._answers.clear()
 
     def request_session():
         try:

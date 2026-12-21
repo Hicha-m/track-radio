@@ -3,6 +3,7 @@ from threading import Event
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from app.artwork_api import discover_image, image_from_html
@@ -134,6 +135,11 @@ def test_request_never_fetches_the_site_and_serves_the_worker_result(client, db,
 
     now = datetime(2026, 12, 1, tzinfo=UTC)
     assert asyncio.run(station_artwork.refresh(factory_for(db), client=object(), now=now)) == 1
+    # Answers are kept 5 minutes, as browsers keep the 404: still missing here.
+    from app import artwork_api
+
+    assert client.get(f"/api/stations/{station.id}/artwork").status_code == 404
+    artwork_api._answers.clear()  # Five minutes later.
     for _ in range(2):
         response = client.get(f"/api/stations/{station.id}/artwork", follow_redirects=False)
         assert response.status_code == 307
@@ -144,6 +150,7 @@ def test_request_never_fetches_the_site_and_serves_the_worker_result(client, db,
 
     station.website_url = None
     db.commit()
+    artwork_api._answers.clear()
     assert client.get(f"/api/stations/{station.id}/artwork").status_code == 404
     assert client.get("/api/stations/999/artwork").status_code == 404
 
@@ -183,3 +190,31 @@ def test_worker_retries_missing_images_and_rechecks_changed_sites(db, monkeypatc
     db.commit()
     assert run(start + timedelta(hours=8)) == 1
     assert db.get(StationArtwork, station.id).image_url == "https://other.example/logo.png"
+
+
+@pytest.mark.regression
+def test_a_home_page_burst_reads_each_station_image_once(client, db):
+    """Spike test: eight images per page made the pool refuse requests (503)."""
+    from sqlalchemy import event
+
+    from app.models import Station
+
+    stations = [
+        Station(name=f"Radio {n}", slug=f"burst-{n}", stream_url="https://example.test")
+        for n in range(8)
+    ]
+    db.add_all(stations)
+    db.commit()
+    statements = []
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    event.listen(db.get_bind(), "before_cursor_execute", capture)
+    try:
+        for _ in range(20):  # Twenty visitors.
+            for station in stations:
+                client.get(f"/api/stations/{station.id}/artwork", follow_redirects=False)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture)
+    assert len(statements) <= 8 * 2
