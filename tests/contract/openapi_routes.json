@@ -1,0 +1,274 @@
+{
+ "DELETE /api/admin/exclusions/{key}": [
+  "path:key!"
+ ],
+ "GET /": [
+  "query:station_id"
+ ],
+ "GET /admin": [
+  "query:station_id"
+ ],
+ "GET /admin/catalogue": [
+  "query:station_id"
+ ],
+ "GET /admin/dashboard": [
+  "query:station_id"
+ ],
+ "GET /admin/diffusions": [
+  "query:station_id"
+ ],
+ "GET /admin/exclusions": [
+  "query:station_id"
+ ],
+ "GET /admin/radios": [
+  "query:station_id"
+ ],
+ "GET /admin/workers": [
+  "query:station_id"
+ ],
+ "GET /api/admin/access": [],
+ "GET /api/admin/catalog": [
+  "query:exclusions",
+  "query:page",
+  "query:q",
+  "query:review",
+  "query:sort"
+ ],
+ "GET /api/admin/catalog/{key}": [
+  "path:key!"
+ ],
+ "GET /api/admin/collection": [
+  "query:before_id",
+  "query:exclusions",
+  "query:hours",
+  "query:kind",
+  "query:limit",
+  "query:outcome",
+  "query:station_id"
+ ],
+ "GET /api/admin/dashboard": [
+  "query:exclusions"
+ ],
+ "GET /api/admin/exclusions": [],
+ "GET /api/admin/plays": [
+  "query:page",
+  "query:q",
+  "query:since",
+  "query:sort",
+  "query:station_id",
+  "query:suspicious",
+  "query:until"
+ ],
+ "GET /api/admin/plays/audit": [
+  "query:exclusions",
+  "query:fallback",
+  "query:margin",
+  "query:page",
+  "query:reason",
+  "query:since",
+  "query:snapshot_id",
+  "query:station_id",
+  "query:until"
+ ],
+ "GET /api/admin/session": [],
+ "GET /api/admin/stations": [],
+ "GET /api/admin/workers": [
+  "query:exclusions"
+ ],
+ "GET /api/catalog": [
+  "query:artist",
+  "query:exclusions",
+  "query:title!"
+ ],
+ "GET /api/catalog/spotify-match": [
+  "query:artist",
+  "query:title!"
+ ],
+ "GET /api/catalog/{key}/candidates/{candidate_id}/preview": [
+  "path:candidate_id!",
+  "path:key!"
+ ],
+ "GET /api/catalog/{key}/preview": [
+  "path:key!"
+ ],
+ "GET /api/catalog/{key}/radio": [
+  "path:key!",
+  "query:exclusions",
+  "query:since",
+  "query:station_id",
+  "query:station_ids",
+  "query:until"
+ ],
+ "GET /api/catalog/{key}/youtube": [
+  "path:key!",
+  "query:exclusions"
+ ],
+ "GET /api/catalog/{key}/youtube/state": [
+  "path:key!"
+ ],
+ "GET /api/exclusions/revision": [],
+ "GET /api/explore": [
+  "query:artist",
+  "query:artist_status",
+  "query:enabled",
+  "query:exact",
+  "query:exclusions",
+  "query:genre",
+  "query:min_plays",
+  "query:page",
+  "query:page_size",
+  "query:q",
+  "query:raw",
+  "query:seen_since",
+  "query:seen_until",
+  "query:since",
+  "query:snapshot_id",
+  "query:sort",
+  "query:source",
+  "query:station_id",
+  "query:station_ids",
+  "query:title",
+  "query:track_id",
+  "query:until",
+  "query:view"
+ ],
+ "GET /api/export": [
+  "query:artist",
+  "query:artist_status",
+  "query:enabled",
+  "query:exact",
+  "query:exclusions",
+  "query:fields",
+  "query:format",
+  "query:genre",
+  "query:limit",
+  "query:min_plays",
+  "query:page",
+  "query:page_size",
+  "query:q",
+  "query:raw",
+  "query:seen_since",
+  "query:seen_until",
+  "query:since",
+  "query:snapshot_id",
+  "query:sort",
+  "query:source",
+  "query:station_id",
+  "query:station_ids",
+  "query:title",
+  "query:track_id",
+  "query:until",
+  "query:view"
+ ],
+ "GET /api/export/fields": [],
+ "GET /api/playlists/daily": [
+  "query:exclusions",
+  "query:limit",
+  "query:since",
+  "query:sort",
+  "query:station_ids",
+  "query:until"
+ ],
+ "GET /api/playlists/selection": [
+  "query:exclusions",
+  "query:limit",
+  "query:since",
+  "query:sort",
+  "query:station_ids",
+  "query:until"
+ ],
+ "GET /api/plays": [
+  "query:exclusions",
+  "query:limit",
+  "query:since",
+  "query:station_id",
+  "query:until"
+ ],
+ "GET /api/stations": [],
+ "GET /api/stations/now-playing": [
+  "query:exclusions",
+  "query:station_id"
+ ],
+ "GET /api/stations/{station_id}/artwork": [
+  "path:station_id!"
+ ],
+ "GET /api/stats/prepared": [
+  "query:exclusions",
+  "query:limit",
+  "query:period",
+  "query:station_id",
+  "query:station_ids"
+ ],
+ "GET /api/stats/top": [
+  "query:exclusions",
+  "query:limit",
+  "query:since",
+  "query:station_id",
+  "query:station_ids",
+  "query:until"
+ ],
+ "GET /api/stats/{kind}": [
+  "path:kind!",
+  "query:exclusions",
+  "query:hours",
+  "query:page",
+  "query:page_size",
+  "query:station_a",
+  "query:station_b",
+  "query:station_id",
+  "query:timezone",
+  "query:track_id"
+ ],
+ "GET /api/version": [],
+ "GET /assets/application.js": [],
+ "GET /health": [],
+ "GET /radios": [
+  "query:station_id"
+ ],
+ "GET /recherche": [
+  "query:station_id"
+ ],
+ "GET /stats": [
+  "query:station_id"
+ ],
+ "PATCH /api/admin/stations/{station_id}": [
+  "path:station_id!"
+ ],
+ "POST /api/admin/collection/probes": [],
+ "POST /api/admin/exclusions": [],
+ "POST /api/admin/exclusions/bulk": [],
+ "POST /api/admin/login": [],
+ "POST /api/admin/logout": [],
+ "POST /api/admin/plays/apply": [],
+ "POST /api/admin/plays/preview": [],
+ "POST /api/catalog/{key}/candidate-artwork": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/candidate-lyrics": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/complete": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/complete-candidate": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/correction": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/search": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/youtube/choice": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/youtube/link": [
+  "path:key!"
+ ],
+ "POST /api/catalog/{key}/youtube/search": [
+  "path:key!"
+ ],
+ "POST /api/playlists/export": [
+  "query:exclusions"
+ ]
+}
