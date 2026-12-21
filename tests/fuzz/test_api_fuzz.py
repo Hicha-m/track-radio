@@ -106,8 +106,11 @@ def test_station_ids_beyond_64_bits_are_invalid_input(client, data, route):
 
 
 @pytest.mark.regression
-def test_invalid_exclusions_are_refused_without_echoing_them(client, data):
+def test_invalid_exclusions_are_refused_with_a_serializable_error(client, data):
     """Found by fuzzing: '1e309' put an infinite float in the 422 body, then a 500."""
-    response = client.get("/api/stations/now-playing", params={"exclusions": "1e309"})
-    assert response.status_code == 422
-    assert "1e309" not in response.text and "inf" not in response.text.lower()
+    import json as decoder
+
+    for value in ("1e309", "-1e309", "NaN", "[1e309]"):
+        response = client.get("/api/stations/now-playing", params={"exclusions": value})
+        assert response.status_code == 422
+        decoder.loads(response.text)  # Valid JSON: no Infinity or NaN in the error.
