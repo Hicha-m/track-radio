@@ -35,3 +35,13 @@ jobs:
         run: |
           # The preparer's messages carry a period and a reason, never titles.
           ssh ubuntu@129.151.250.229 'cd track-radio && docker compose -f compose.yaml logs --since 90m --no-log-prefix collector 2>&1 | grep -E "Classement (1|7|30|all) |classements|Préparation du classement|Tâche de fond" | tail -60'
+      - name: Worker crashes (exception classes and code lines only)
+        run: |
+          # Restart counts, then what ended the processes: neither messages nor SQL
+          # parameters, which may hold titles; "database is locked" is the one kept.
+          ssh ubuntu@129.151.250.229 'cd track-radio && for s in collector discovery; do
+            docker inspect -f "$s restarts={{.RestartCount}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}}" $(docker compose -f compose.yaml ps -aq $s)
+            docker compose -f compose.yaml logs --since 6h --no-log-prefix $s 2>&1 |
+              grep -oE "^  File \"/app/[^\"]+\", line [0-9]+, in [A-Za-z_]+|^[A-Za-z_.0-9]+(Error|Exception|Exit|Interrupt)(: \(sqlite3\.[A-Za-z]+\) (database is locked|disk I/O error|interrupted))?" |
+              sort | uniq -c | sort -rn | head -30
+          done'
