@@ -62,3 +62,49 @@ jobs:
           name: performance
           path: performance.json
           if-no-files-found: ignore
+
+  profiles:
+    # Load, stress, spike and soak against a server held to the production container
+    # limits (API: 1 CPU at most, 512 MiB; collector and preparer: 0.5 CPU, 128 MiB),
+    # here tighter for the API (50 % of a core), the production host being small.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: load
+            options: --seconds 120 --visitors 5 --max-page-p95 2000
+          - profile: stress
+            options: --steps 5,10,20,40,80 --step-seconds 30 --min-visitors 5 --max-page-p95 3000
+          - profile: spike
+            options: --seconds 30 --spike-visitors 100 --max-page-p95 2000
+          - profile: soak
+            options: --seconds 1200 --visitors 5 --max-page-p95 3000 --max-rss-growth-mb 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - run: pip install --no-deps -e .
+      - name: Generate the synthetic database (30 days)
+        run: python scripts/perf/generate.py "$RUNNER_TEMP/perf.db" --days 30
+      - name: Run the profile under resource limits
+        env:
+          PROFILE: ${{ matrix.profile }}
+          OPTIONS: ${{ matrix.options }}
+        run: |
+          limits() { echo "sudo -E systemd-run --scope -q --uid=$(id -u) --gid=$(id -g) -p CPUQuota=$1 -p MemoryMax=$2"; }
+          # shellcheck disable=SC2086
+          python scripts/perf/profiles.py "$RUNNER_TEMP/perf.db" --profile "$PROFILE" $OPTIONS \
+            --server-prefix "$(limits 50% 512M)" --preparer-prefix "$(limits 50% 128M)" \
+            --output "profile-$PROFILE.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile-${{ matrix.profile }}
+          path: profile-${{ matrix.profile }}.json
+          retention-days: 30

@@ -51,8 +51,9 @@ with tempfile.TemporaryDirectory(prefix="radio-directory-full-") as folder:
                 expect(page.locator(".station-card:visible")).to_have_count(26)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 assert page.locator("#radio-player").get_attribute("src") is None
+                # Captures for review; .plan/ is local and may not exist (CI).
                 target = Path(".plan/screenshots")
-                target.mkdir(exist_ok=True)
+                target.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(target / f"radios-26-{width}.png"))
                 page.evaluate("window.RadioNavigation.go('/')")
                 expect(page.locator("#chart-list")).to_be_visible()

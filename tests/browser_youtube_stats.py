@@ -61,6 +61,10 @@ with tempfile.TemporaryDirectory(prefix="radio-youtube-stats-") as directory:
         wav.setsampwidth(2)
         wav.setframerate(8000)
         wav.writeframes(b"\x00\x00" * 8000 * 60)
+    # The home ranking is prepared by the production refresher, as on the server.
+    from tests.browser_prepared import start
+
+    start(SessionLocal)
     with socket.socket() as available:
         available.bind(("127.0.0.1", 0))
         port = available.getsockname()[1]

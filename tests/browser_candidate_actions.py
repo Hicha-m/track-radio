@@ -14,10 +14,13 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-PLAYING = """() => {
-    const audio = document.querySelector('audio');
-    return !audio.paused && audio.currentTime > 0;
-}"""
+# Excerpts play on their own element (#excerpt-player, or its fading twin), the radio
+# staying connected on #radio-player: follow whichever element is playing.
+PLAYING = """() => [...document.querySelectorAll('audio')]
+    .some(audio => !audio.paused && audio.currentTime > 0)"""
+PLAYING_SOURCE = """() => [...document.querySelectorAll('audio')]
+    .find(audio => !audio.paused)?.currentSrc || ''"""
+ALL_PAUSED = "[...document.querySelectorAll('audio')].every(audio => audio.paused)"
 
 with tempfile.TemporaryDirectory(prefix="radio-candidates-") as directory:
     os.environ["DATABASE_URL"] = f"sqlite:///{directory}/test.db"
@@ -181,18 +184,19 @@ app.catalog_api.fetch_json = fresh
                         except Exception:
                             print(
                                 page.evaluate("""() => {
-                                const a = document.querySelector('audio');
+                                const all = [...document.querySelectorAll('audio')];
+                                const a = all.find(audio => audio.currentSrc) || all[0];
                                 return {paused:a.paused, time:a.currentTime, ready:a.readyState,
                                     error:a.error?.message, src:a.currentSrc,
                                     status:document.querySelector('#player-status').textContent};
                             }""")
                             )
                             raise
-                        assert "/candidates/" in page.locator("#radio-player").get_attribute("src")
+                        assert "/candidates/" in page.evaluate(PLAYING_SOURCE)
                         with SessionLocal() as db:
                             assert db.get(type(entry), key).selected["provider_id"] == "42"
                         rows.first.locator(".preview-button").click()
-                        page.wait_for_function('document.querySelector("#radio-player").paused')
+                        page.wait_for_function(ALL_PAUSED)
                         rows.nth(1).get_by_role(
                             "button", name="Compléter les informations manquantes"
                         ).click()
@@ -235,7 +239,8 @@ app.catalog_api.fetch_json = fresh
                         except Exception:
                             print(
                                 page.evaluate("""() => {
-                                const a = document.querySelector('audio');
+                                const all = [...document.querySelectorAll('audio')];
+                                const a = all.find(audio => audio.currentSrc) || all[0];
                                 return {paused:a.paused, time:a.currentTime, ready:a.readyState,
                                     error:a.error?.message, src:a.currentSrc,
                                     status:document.querySelector('#player-status').textContent};
