@@ -6,7 +6,7 @@ from alembic.config import Config
 from sqlalchemy import MetaData, Table, create_engine, insert, select, text
 
 from app.config import settings
-from app.models import Base, Play, PlayCount, Station, TrackMetadata
+from app.models import Base, Play, RankingChange, Station, TrackMetadata
 from app.services.track_identity import identity
 from scripts import transfer
 
@@ -74,7 +74,11 @@ def test_existing_history_migrates_in_batches_and_restores_from_old_backup(tmp_p
     with old.connect() as conn:
         from sqlalchemy import func
 
-        assert conn.scalar(select(func.sum(PlayCount.plays))) == 601
+        tables = set(conn.exec_driver_sql("SELECT name FROM sqlite_master").scalars())
+        # The hourly counters gave way to the ranking journal, which starts empty.
+        assert "play_counts" not in tables and "ranking_changes" in tables
+        assert not any(name.startswith("plays_count_") for name in tables)
+        assert conn.scalar(select(func.count()).select_from(RankingChange)) == 0
         rows = conn.execute(select(Play.track_id, Play.title, Play.raw_metadata)).all()
         assert len(rows) == 601
         assert all(r.track_id == identity("Artist", "Song") for r in rows)
@@ -89,7 +93,7 @@ def test_existing_history_migrates_in_batches_and_restores_from_old_backup(tmp_p
     monkeypatch.setattr(transfer, "engine", restored)
     transfer.import_data(backup)
     with restored.connect() as conn:
-        assert conn.scalar(select(func.sum(PlayCount.plays))) == 601
+        assert conn.scalar(select(func.sum(RankingChange.delta))) == 601
         assert conn.scalar(select(Play.track_id)) == identity("Artist", "Song")
         assert conn.scalar(select(TrackMetadata.lyrics_status)) == "matched"
         assert conn.scalar(select(Station.config_enabled)) is False

@@ -331,3 +331,86 @@ le CPU et le disque du serveur, et donc l’API et les déploiements.
 - L’accueil embarque le classement préparé de sa vue ; le navigateur l’affiche
   sans attendre l’API, conserve le classement affiché en cas d’échec et réessaie
   automatiquement (1 s à 30 s, `Retry-After` respecté).
+
+
+## Mesure du préparateur en conditions de production et phase 2 (21 décembre 2026)
+
+### Ce que la production montrait après le déploiement de `5a96ff0`
+
+Mesures publiques et observation `Capacity observation` (15 min, agrégats seuls) :
+
+- accueil `/?days=7` : 27 s avant le premier octet ; `/api/version`, qui ne lit pas
+  la base, ne répondait pas en 60 s ; puis une minute de `502` (API redémarrée) ;
+- serveur : 2 vCPU d’une instance Oracle Micro (environ 1/8 de cœur garanti),
+  951 Mio de mémoire, charge 13,9 au déploiement, ≈ 480 Mio de swap utilisés ;
+  l’API n’avait que 16 à 30 Mio résidents : le reste était en swap ;
+- collecteur `unhealthy` pendant toute l’observation (battement de cœur âgé de 14
+  à 27 min) : plus aucun cycle de collecte ne se terminait ; c’est aussi ce qui a
+  fait échouer le contrôle « Collection diagnostics » du déploiement.
+
+### Le préparateur sous les limites du conteneur
+
+La mesure précédente avait été faite sans limite de mémoire : la base tenait dans
+le cache et le coût disque n’apparaissait pas. Le préparateur tourne pourtant dans
+le conteneur du collecteur, limité à 128 Mio cache disque compris. Base de mesure
+synthétique (1,1 million de passages, 1,7 Go), 50 % d’un cœur, 128 Mio, cache
+disque vidé avant chaque mesure :
+
+| Actualisation (`5a96ff0`) | Durée | Lu | Écrit |
+| --- | ---: | ---: | ---: |
+| 24 h (chaque minute) | 8,6 s | 359 Mo | 181 Mo |
+| 7 jours (toutes les 5 min) | 14,4 s | 443 Mo | 223 Mo |
+| 30 jours (toutes les 15 min) | 50,4 s | 931 Mo | 327 Mo |
+| Tout l’historique (toutes les 30 min) | 152 s | 1 848 Mo | 708 Mo |
+
+Soit environ 17 Go lus et 7 Go écrits par demi-heure, en continu, sur le disque
+d’une machine qui ne garde que quelques centaines de Mio en cache. La table
+`play_counts` y contribuait : 555 Mo (un tiers de la base) pour 1,08 million de
+lignes, presque autant que de passages.
+
+Deux causes aggravantes, mesurées :
+
+- `mmap_size` de 256 Mio dans un conteneur de 128 Mio : une lecture complète de
+  l’historique lit 16 Go avec la projection, 4,4 Go sans ;
+- `Session.execute` de l’ORM met toutes les lignes en mémoire avant la première
+  (187 Mio pour 30 jours de passages) : la préparation était tuée par la limite.
+
+### Corrections
+
+- Migration 0021 : journal `ranking_changes` tenu par triggers, position
+  `change_id` par période, suppression de `play_counts`.
+- Préparateur incrémental : chaque minute, toutes périodes, journal puis
+  passages entrant et sortant de la fenêtre, en une transaction courte.
+- Recomptage complet (premier usage, blacklist, longue interruption) en flux,
+  par index couvrant, mémoire bornée, une période par passage, lots espacés.
+- Production : `SQLITE_MMAP_BYTES=0` pour les workers, priorité CPU à l’API
+  (`cpu_shares` 1024 / 256 / 64), découverte de médias toutes les 90 s au lieu
+  de 30 s (`DISCOVERY_INTERVAL_SECONDS`).
+
+### Mesure après correction
+
+Mêmes conditions (50 % d’un cœur, 128 Mio, cache vidé) :
+
+| Actualisation incrémentale | Durée | Lu | Écrit |
+| --- | ---: | ---: | ---: |
+| 24 h | 0,1 à 0,2 s | 0,5 à 4,7 Mo | 0,2 à 0,7 Mo |
+| 7 jours | 0,06 à 0,18 s | 0,3 à 1,1 Mo | 0,1 à 4,6 Mo |
+| 30 jours | 0,05 à 0,06 s | 0,5 Mo | 0,2 Mo |
+| Tout l’historique | 0,01 s | 0 | 0 |
+
+| Recomptage complet (rare) | Durée | Lu | Écrit | Mémoire max |
+| --- | ---: | ---: | ---: | ---: |
+| 24 h | 3,6 s | 98 Mo | 17 Mo | 78 Mio |
+| 7 jours | 7,4 s | 128 Mo | 91 Mo | 85 Mio |
+| 30 jours | 30 s | 325 Mo | 262 Mo | 86 Mio |
+| Tout l’historique | 115 s | 2 253 Mo | 2 333 Mo | 84 Mio |
+
+La migration 0021 dure 31 s sur la base de mesure (1 cœur, 512 Mio) et libère
+142 540 pages (557 Mo), réutilisées par les écritures suivantes ; le fichier ne
+rétrécit pas sans `VACUUM`. Au premier démarrage, chaque période est recomptée
+une fois. Le recomptage de tout l’historique reste coûteux : il ne survient
+qu’au déploiement de cette migration et après un changement de blacklist.
+
+Les durées viennent d’une machine de développement bridée par cgroup ; le
+processeur et le disque de production sont plus lents : ces chiffres restent à
+confirmer sur le serveur après déploiement.

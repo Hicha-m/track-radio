@@ -5,7 +5,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import delete, event, func, select, update
 
-from app.models import GlobalExclusion, Play, PlayCount, RankingCount, RankingState, Station
+from app.models import (
+    GlobalExclusion,
+    Play,
+    RankingChange,
+    RankingCount,
+    RankingState,
+    Station,
+)
 from app.services.exclusions import canonical_exclusions, exclusion_id, normalized_pair
 from app.services.prepared_rankings import PERIODS, read, refresh
 from app.services.stats import cached_top
@@ -48,27 +55,38 @@ def factory(db):
     return sessions
 
 
-def test_counts_follow_insert_correction_bulk_delete_and_rollback(db, history):
-    assert db.scalar(select(func.sum(PlayCount.plays))) == 9
+def journal(db):
+    return db.scalar(select(func.coalesce(func.sum(RankingChange.delta), 0)))
+
+
+def test_journal_follows_insert_correction_bulk_delete_and_rollback(db, history):
+    assert journal(db) == 9
     row = db.scalar(select(Play).order_by(Play.id))
-    old = row.title
+    original = row.title
+    before = db.scalar(select(func.count()).select_from(RankingChange))
+    # A correction outside the ranking key (last_seen_at) is not journaled.
+    db.execute(update(Play).where(Play.id == row.id).values(last_seen_at=NOW))
+    db.commit()
+    assert db.scalar(select(func.count()).select_from(RankingChange)) == before
     db.execute(
         update(Play)
         .where(Play.id == row.id)
         .values(title="Corrected", track_id=None, detected_at=NOW - timedelta(days=2))
     )
     db.commit()
-    assert db.scalar(select(func.sum(PlayCount.plays))) == 9
-    assert db.scalar(select(PlayCount.plays).where(PlayCount.title == "Corrected")) == 1
+    assert journal(db) == 9
+    corrected = db.execute(
+        select(RankingChange.title, RankingChange.delta).order_by(RankingChange.id.desc()).limit(2)
+    ).all()
+    assert set(corrected) == {("Corrected", 1), (original, -1)}
     db.execute(delete(Play).where(Play.id == row.id))
     db.flush()
-    assert db.scalar(select(func.sum(PlayCount.plays))) == 8
+    assert journal(db) == 8
     db.rollback()
-    assert db.scalar(select(func.sum(PlayCount.plays))) == 9
+    assert journal(db) == 9
     db.execute(delete(Play))
     db.commit()
-    assert db.scalar(select(func.count()).select_from(PlayCount)) == 0
-    assert old in {"Song", "Other"}
+    assert journal(db) == 0
 
 
 @pytest.mark.parametrize("period", PERIODS)
@@ -131,13 +149,13 @@ def test_reader_does_not_touch_history_and_refresh_rollback_preserves_snapshot(d
         assert read(db, "7", 20, now=NOW) == before
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", capture)
-    assert not any("FROM plays" in sql or "FROM play_counts" in sql for sql in statements)
+    assert not any("FROM plays" in sql for sql in statements)
     db.execute(delete(RankingCount))
     db.rollback()
     assert read(db, "7", 20, now=NOW) == before
 
 
-def test_staging_failure_leaves_published_views_intact(db, history, monkeypatch):
+def test_recount_failure_leaves_published_views_intact(db, history, monkeypatch):
     from app.services import prepared_rankings
 
     refresh(factory(db), NOW)
@@ -153,10 +171,45 @@ def test_staging_failure_leaves_published_views_intact(db, history, monkeypatch)
         return original(*args)
 
     monkeypatch.setattr(prepared_rankings, "raw_counts", fail_after_one_period)
+    # Forget the journal position: every period has to be counted again.
+    db.execute(update(RankingState).values(change_id=None))
+    db.commit()
     with pytest.raises(RuntimeError):
         refresh(factory(db), NOW + timedelta(seconds=30))
-    assert read(db, "7", 20, now=NOW) == previous
-    assert db.scalar(select(func.count(func.distinct(RankingCount.generation)))) == 1
+    assert read(db, "7", 20, now=NOW)["items"] == previous["items"]
+    # Rows of the generation that failed were removed; only published rows remain.
+    published = set(db.execute(select(RankingState.period, RankingState.generation)))
+    stored = set(db.execute(select(RankingCount.period, RankingCount.generation).distinct()))
+    assert stored == published
+
+
+def test_incremental_failure_publishes_nothing(db, history, monkeypatch):
+    from app.services import prepared_rankings
+
+    refresh(factory(db), NOW)
+    before = snapshot(db, NOW)
+    states = db.execute(select(RankingState.period, RankingState.calculated_at)).all()
+    db.add(
+        Play(
+            station_id=history[0].id,
+            artist="Artist",
+            title="Late",
+            detected_at=NOW + timedelta(seconds=5),
+            last_seen_at=NOW + timedelta(seconds=5),
+            source="json",
+            raw_metadata="late",
+        )
+    )
+    db.commit()
+
+    def fail(*args):
+        raise RuntimeError("simulated write failure")
+
+    monkeypatch.setattr(prepared_rankings, "_apply", fail)
+    with pytest.raises(RuntimeError):
+        refresh(factory(db), NOW + timedelta(minutes=1))
+    assert db.execute(select(RankingState.period, RankingState.calculated_at)).all() == states
+    assert snapshot(db, NOW) == before
 
 
 def test_read_relies_on_prepared_blacklist_without_per_row_python_function(db, history):
@@ -214,7 +267,7 @@ def expected(db, now):
     }
 
 
-def test_incremental_refresh_writes_only_changes_and_matches_a_full_rebuild(db, history):
+def test_corrections_and_blacklist_changes_match_a_full_rebuild(db, history):
     refresh(factory(db), NOW)
     generation = db.scalar(select(RankingCount.generation).limit(1))
     later = NOW + timedelta(minutes=10)
@@ -245,8 +298,9 @@ def test_incremental_refresh_writes_only_changes_and_matches_a_full_rebuild(db, 
     db.commit()
     refresh(factory(db), later)
     assert snapshot(db, later) == expected(db, later)
-    # The published rows were changed in place: no second generation was built.
-    assert set(db.scalars(select(RankingCount.generation).distinct())) == {generation}
+    # The blacklist changed: every period was counted again, the old rows removed.
+    assert len(set(db.scalars(select(RankingCount.generation).distinct()))) == 1
+    assert generation not in set(db.scalars(select(RankingCount.generation).distinct()))
     # A rebuild from scratch gives exactly the same views.
     incremental = snapshot(db, later)
     db.execute(delete(RankingCount))
@@ -294,14 +348,17 @@ def test_periods_follow_their_cadence_and_a_blacklist_change_refreshes_all(db, h
     from app.services.prepared_rankings import INTERVALS, due, refresh_due
 
     assert due(db, NOW) == list(PERIODS)
+    # One period is counted per pass; the others follow on the next passes.
     assert refresh_due(factory(db), NOW) == list(PERIODS)
+    assert db.scalar(select(func.count()).select_from(RankingState)) == 1
+    while due(db, NOW):
+        refresh_due(factory(db), NOW)
+    assert db.scalar(select(func.count()).select_from(RankingState)) == len(PERIODS)
     assert due(db, NOW + timedelta(seconds=INTERVALS["1"] - 1)) == []
-    assert due(db, NOW + timedelta(seconds=INTERVALS["1"])) == ["1"]
-    assert due(db, NOW + timedelta(seconds=INTERVALS["7"])) == ["1", "7"]
-    assert due(db, NOW + timedelta(seconds=INTERVALS["all"])) == list(PERIODS)
+    assert due(db, NOW + timedelta(seconds=INTERVALS["1"])) == list(PERIODS)
     refresh_due(factory(db), NOW + timedelta(seconds=INTERVALS["1"]))
     assert read(db, "1", 1)["calculated_at"] == NOW + timedelta(seconds=INTERVALS["1"])
-    assert read(db, "all", 1)["calculated_at"] == NOW
+    assert read(db, "all", 1)["calculated_at"] == NOW + timedelta(seconds=INTERVALS["1"])
     artist, title = normalized_pair("Artist", "Song")
     db.add(
         GlobalExclusion(
@@ -313,7 +370,104 @@ def test_periods_follow_their_cadence_and_a_blacklist_change_refreshes_all(db, h
         )
     )
     db.commit()
-    assert due(db, NOW + timedelta(seconds=1)) == list(PERIODS)
+    assert due(db, NOW + timedelta(seconds=61)) == list(PERIODS)
+
+
+def test_journal_is_pruned_once_every_period_applied_it(db, history):
+    refresh(factory(db), NOW)
+    assert db.scalar(select(func.count()).select_from(RankingChange)) == 9
+    refresh(factory(db), NOW + timedelta(minutes=1))
+    assert db.scalar(select(func.count()).select_from(RankingChange)) == 0
+    db.add(
+        Play(
+            station_id=history[0].id,
+            artist="Artist",
+            title="Next",
+            detected_at=NOW + timedelta(minutes=1, seconds=10),
+            last_seen_at=NOW + timedelta(minutes=1, seconds=10),
+            source="json",
+            raw_metadata="next",
+        )
+    )
+    db.commit()
+    later = NOW + timedelta(minutes=2)
+    refresh(factory(db), later)
+    assert snapshot(db, later) == expected(db, later)
+
+
+def test_incremental_refresh_reads_only_recent_and_expiring_plays(db, history):
+    refresh(factory(db), NOW)
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, *args):
+        statements.append((statement, parameters))
+
+    event.listen(db.get_bind(), "before_cursor_execute", capture)
+    try:
+        refresh(factory(db), NOW + timedelta(minutes=1))
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture)
+    reads = [sql for sql, _ in statements if "FROM plays" in sql]
+    # Entering and leaving plays of the three windows, and the entering plays of
+    # the whole history: every read is bounded by detected_at on both sides.
+    assert len(reads) == 7
+    assert all("plays.detected_at >= ?" in sql and "plays.detected_at < ?" in sql for sql in reads)
+    assert not any("ranking_fresh" in sql for sql, _ in statements)
+
+
+def test_a_long_interruption_recounts_the_windows(db, history):
+    refresh(factory(db), NOW)
+    later = NOW + timedelta(days=20)
+    assert refresh(factory(db), later) == ["1", "7", "30"]
+    assert snapshot(db, later) == expected(db, later)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_random_changes_applied_incrementally_match_a_full_count(db, history, seed):
+    import random
+
+    rng = random.Random(seed)
+    stations = [s.id for s in history]
+    titles = [("Artist", "Song"), ("ARTIST", "Song"), (None, "Song"), ("Other", "Hit")]
+    moment = NOW
+    refresh(factory(db), moment)
+    for _ in range(25):
+        moment += timedelta(minutes=rng.choice([1, 7, 90, 6 * 60, 3 * 1440]))
+        for _ in range(rng.randint(0, 6)):
+            operation = rng.random()
+            ids = db.scalars(select(Play.id)).all()
+            if operation < 0.5 or not ids:
+                artist, title = rng.choice(titles)
+                # Late observations too: the source dated them before the last refresh.
+                at = moment - timedelta(minutes=rng.choice([0, 1, 30, 2000, 50000]))
+                db.add(
+                    Play(
+                        station_id=rng.choice(stations),
+                        artist=artist,
+                        title=title,
+                        detected_at=at,
+                        last_seen_at=at,
+                        source="json",
+                        raw_metadata="random",
+                    )
+                )
+            elif operation < 0.8:
+                artist, title = rng.choice(titles)
+                db.execute(
+                    update(Play)
+                    .where(Play.id == rng.choice(ids))
+                    .values(
+                        artist=artist,
+                        title=title,
+                        track_id=None if rng.random() < 0.3 else f"id-{title}",
+                        detected_at=moment - timedelta(hours=rng.randint(0, 900)),
+                    )
+                )
+            else:
+                db.execute(delete(Play).where(Play.id == rng.choice(ids)))
+        db.commit()
+        refresh(factory(db), moment)
+        assert snapshot(db, moment) == expected(db, moment)
 
 
 @pytest.mark.parametrize("period", PERIODS)

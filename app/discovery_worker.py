@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 from time import monotonic
 
+from app.config import settings
 from app.database import SessionLocal
 from app.services.free_media import Lookup
 from app.services.media_discovery import backfill, worker_round
@@ -45,7 +46,7 @@ async def run():
                 await asyncio.to_thread(report, SessionLocal, "discovery", "error", failed=1)
                 logging.getLogger(__name__).warning("Découverte temporairement indisponible")
             heartbeat.touch()
-            await asyncio.sleep(30)
+            await asyncio.sleep(settings.discovery_interval_seconds)
 
 
 if __name__ == "__main__":

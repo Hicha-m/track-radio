@@ -224,17 +224,21 @@ class CollectionEvent(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class PlayCount(Base):
-    """Internal counts by hour and raw identity, maintained in the write transaction."""
+class RankingChange(Base):
+    """Journal of play changes, written by SQLite triggers, read by the ranking preparer.
 
-    __tablename__ = "play_counts"
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    hour: Mapped[datetime] = mapped_column(DateTime, index=True)
+    Every insertion, deletion or correction of a play's ranking key is recorded, so
+    prepared rankings move forward by the changes alone instead of recounting."""
+
+    __tablename__ = "ranking_changes"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     station_id: Mapped[int] = mapped_column(Integer)
     track_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     artist: Mapped[str | None] = mapped_column(String(300), nullable=True)
     title: Mapped[str] = mapped_column(String(500))
-    plays: Mapped[int] = mapped_column(Integer)
+    delta: Mapped[int] = mapped_column(Integer)
 
 
 class RankingState(Base):
@@ -243,6 +247,8 @@ class RankingState(Base):
     calculated_at: Mapped[datetime] = mapped_column(DateTime)
     exclusion_revision: Mapped[str] = mapped_column(String(64))
     generation: Mapped[str] = mapped_column(String(32))
+    # Last journal entry already applied; None forces a full recount.
+    change_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class RankingCount(Base):
@@ -272,7 +278,7 @@ class RankingCount(Base):
 
 
 @event.listens_for(Base.metadata, "after_create")
-def initialize_play_counts(metadata, connection, **kw):
-    from app.services.play_counts import install
+def initialize_ranking_changes(metadata, connection, **kw):
+    from app.services.ranking_changes import install
 
     install(connection)

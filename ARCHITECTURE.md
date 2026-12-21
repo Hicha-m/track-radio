@@ -146,7 +146,7 @@ Sources : [catalogue](app/services/catalog.py), [YouTube](app/services/youtube.p
 | `plays` | Plusieurs passages par station ; artiste/titre, identité musicale, détection, dernière observation, source et métadonnées brutes |
 | `track_metadata` | Fiche enrichie par identité musicale ; sélection, candidats, paroles, genre et pochette temporaire |
 | `global_exclusions` | Blacklist commune par couple artiste/titre normalisé |
-| `play_counts` | Comptes horaires transactionnels par radio et libellés/identité |
+| `ranking_changes` | Journal des passages ajoutés, supprimés ou corrigés (triggers SQLite), lu puis purgé par le préparateur |
 | `ranking_counts`, `ranking_states` | Générations préparées des classements, date et révision de visibilité |
 | `admin_sessions` | Sessions administratives, expiration et protection CSRF |
 | `youtube_matches`, `service_quotas` | Recherche/choix vidéo, délais, réservation de travail et budget fournisseur |
@@ -176,7 +176,8 @@ admin, 30 s export) appliqué par un progress handler SQLite ; un dépassement o
 un pool saturé répond `503` avec `Retry-After` au lieu de bloquer ou d’échouer
 en `500`. Les sessions des workers n’ont pas de budget. SQLite est configuré avec
 WAL, clés étrangères actives, `synchronous=NORMAL`, délai de verrouillage 5 s,
-cache de 4 Mio par connexion, `mmap_size` de 256 Mio et WAL tronqué à 64 Mio.
+cache de 4 Mio par connexion, `mmap_size` de 256 Mio pour l’API (0 pour les workers,
+dont le conteneur de 128 Mio ne peut pas tenir la projection) et WAL tronqué à 64 Mio.
 
 Les index portent notamment sur station/date, date, identité, identité/station/date
 et des combinaisons couvrantes pour les classements/périodes SQLite. Leur présence
@@ -216,7 +217,7 @@ Sources : [modèles](app/models.py), [base](app/database.py), [migrations](migra
 
 | Cache existant | Portée | Limite et expiration dans le code |
 | --- | --- | --- |
-| Classements courants préparés | SQLite, partagés entre API et worker | Mis à jour par différence ; 1 min (24 h), 5 min (7 j), 15 min (30 j), 30 min (tout) et aussitôt après un changement de blacklist ; heure et révision d’exclusions vérifiées |
+| Classements courants préparés | SQLite, partagés entre API et worker | Avancés chaque minute par les seuls changements (journal et passages entrant ou sortant de la fenêtre) ; recomptés en entier au premier usage et après un changement de blacklist ; heure et révision d’exclusions vérifiées |
 | Résultat d’un classement préparé | Mémoire du processus API | 256 entrées ; réutilisé tant que la période n’est pas republiée et que la révision de blacklist ne change pas |
 | Classement particulier `cached_top` | Mémoire du processus API | 64 entrées ; 30 s par défaut, paramétrables |
 | Statistiques détaillées | Mémoire du processus API | 64 entrées ; 30 s |
@@ -347,14 +348,26 @@ n’est ajouté. Le lecteur vérifie la révision globale et applique les exclus
 personnelles et globales avant agrégation/limite. Les vues courantes ne dépendent
 plus du cache mémoire de l’API. Les fenêtres particulières restent à la demande.
 
-Depuis la migration 0020 (lot 3 du plan de performance), chaque période a sa
-cadence (`INTERVALS`). Le préparateur calcule les comptes dans une table
-temporaire pendant l’instantané, compare avec les lignes publiées grâce à
-l’index `ix_ranking_counts_key`, puis applique seulement les comptes modifiés,
-apparus ou disparus, avec l’état de la période, dans une seule transaction
-d’écriture. Une différence de plus de 20 000 lignes ou une première préparation
-construit une nouvelle génération à part, publiée ensuite atomiquement. Une
-réponse est signalée en retard (`stale`) au-delà de deux cadences, au moins 60 s.
+Depuis la migration 0021, les compteurs horaires `play_counts` (une ligne par
+passage ou presque, un tiers de la base) sont remplacés par un journal
+`ranking_changes` : des triggers SQLite y inscrivent chaque passage inséré,
+supprimé ou dont la clé de classement (radio, identité, artiste, titre, date)
+change. Chaque minute, en une transaction d’écriture courte, chaque période
+applique les entrées du journal postérieures à sa position (`change_id`) qui
+tombent dans sa fenêtre publiée, puis déplace la fenêtre : les passages de
+`[ancienne fin, nouvelle fin)` entrent, ceux de `[ancien début, nouveau début)`
+sortent. Le résultat est exactement celui d’un recomptage (tests aléatoires
+d’insertions tardives, corrections et suppressions), pour quelques pages d’index
+lues au lieu de tout l’historique. Le journal est purgé une fois appliqué par
+toutes les périodes.
+
+Un recomptage complet reste nécessaire au premier usage, après un changement de
+blacklist, après une interruption de plus d’une demi-fenêtre ou si plus de
+20 000 clés changent. Il lit les passages par index couvrant et en flux (une
+session ORM mettrait toutes les lignes en mémoire), écrit une nouvelle génération
+par lots espacés puis la publie atomiquement ; une seule période est recomptée
+par passage, les autres continuant d’avancer. Une réponse est signalée en retard
+(`stale`) au-delà de deux minutes.
 
 Si la blacklist change avant la republication, le lecteur applique aussitôt les
 exclusions globales à la lecture au lieu de répondre `503` : la réponse porte
