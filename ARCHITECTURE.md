@@ -352,7 +352,9 @@ Depuis la migration 0021, les compteurs horaires `play_counts` (une ligne par
 passage ou presque, un tiers de la base) sont remplacés par un journal
 `ranking_changes` : des triggers SQLite y inscrivent chaque passage inséré,
 supprimé ou dont la clé de classement (radio, identité, artiste, titre, date)
-change. À sa cadence, en une transaction d’écriture courte, chaque période
+change. À sa cadence, chaque période lit dans un instantané, sans verrou, ce qu’elle
+doit écrire ; la transaction d’écriture, brève, n’ajoute que les entrées journalisées
+entre-temps. Chaque période
 applique les entrées du journal postérieures à sa position (`change_id`) qui
 tombent dans sa fenêtre publiée, puis déplace la fenêtre : les passages de
 `[ancienne fin, nouvelle fin)` entrent, ceux de `[ancien début, nouveau début)`
