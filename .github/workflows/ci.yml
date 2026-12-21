@@ -29,6 +29,8 @@ jobs:
       - run: python -m pytest --cov=app --cov-report=term-missing
       - run: python scripts/stations.py --check
       - run: pip-audit --require-hashes -r requirements.lock
+      - run: pip-audit --require-hashes -r requirements-dev.lock
+      - run: bash -n scripts/deploy_needed.sh
       - name: SQLite migrations and restart
         env:
           DATABASE_URL: sqlite:///./ci.db
