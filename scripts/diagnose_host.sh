@@ -5,15 +5,17 @@ echo "== host"
 nproc; free -m | sed -n 2,3p; df -h / | tail -1
 read -r _ u n s i w q sq st _ < /proc/stat
 echo "since boot: user=$u nice=$n system=$s idle=$i iowait=$w steal=$st"
-sleep 60
+sleep 20
 read -r _ u2 n2 s2 i2 w2 q2 sq2 st2 _ < /proc/stat
 total=$((u2+n2+s2+i2+w2+q2+sq2+st2-u-n-s-i-w-q-sq-st))
-echo "last 60 s (%): user=$((100*(u2+n2-u-n)/total)) system=$((100*(s2-s)/total)) idle=$((100*(i2-i)/total)) iowait=$((100*(w2-w)/total)) steal=$((100*(st2-st)/total))"
+echo "last 20 s (%): user=$((100*(u2+n2-u-n)/total)) system=$((100*(s2-s)/total)) idle=$((100*(i2-i)/total)) iowait=$((100*(w2-w)/total)) steal=$((100*(st2-st)/total))"
 echo "== disk: backups, volume, images"
-ls -1 "$HOME/track-radio/backups" 2>/dev/null | sed -n '1p;$p'; ls -1 "$HOME/track-radio/backups" 2>/dev/null | wc -l
-du -sm "$HOME"/track-radio/backups/* 2>/dev/null | sort -k2 | tail -40
-docker system df 2>/dev/null
-docker exec track-radio-api-1 sh -c 'ls -la /app/data | awk "{print \$5, \$9}"; du -sm /app/data/* 2>/dev/null; ps -ef 2>/dev/null | grep -c "python -"'
+# Sizes from file metadata only: nothing is read.
+ls -l "$HOME/track-radio/backups" 2>/dev/null | tail -n +2 | awk '{print $NF}' | while read -r d; do
+  echo "$d $(stat -c %s "$HOME/track-radio/backups/$d/database.sqlite" 2>/dev/null | awk '{printf "%d MiB", $1/1048576}')"
+done
+timeout 20 docker exec track-radio-api-1 sh -c 'ls -l /app/data' | awk '{print int($5/1048576) " MiB", $NF}'
+timeout 40 docker images --format '{{.Repository}} {{.Tag}} {{.Size}}' | sort | uniq -c | sort -rn | head -40
 echo "== pressure (share of time something waits)"
 for r in cpu memory io; do echo "$r: $(head -1 /proc/pressure/$r 2>/dev/null)"; done
 echo "== swap traffic (pages since boot)"; grep -E '^pswp(in|out) |^pgmajfault ' /proc/vmstat
