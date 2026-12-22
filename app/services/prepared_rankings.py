@@ -634,7 +634,50 @@ def refresh(factory, now=None, periods=None, recount_limit=None):
         if executed:
             # The replaced generation, or the rows of one that was not published.
             cleanup(factory)
+    store_top(factory, [p for p in selected if p not in recount or p in executed])
     return recount
+
+
+TOP_KEPT = 100
+
+
+def store_top(factory, periods):
+    """Rank once, when a view is published, what every visitor of the home page reads."""
+    for period in periods:
+        with factory() as db:
+            state = _state_key(db, period, None)
+            if state is None:
+                continue
+            rows = _ranked(db, period, TOP_KEPT, "", None, (), False)
+            db.rollback()
+            # Rows and their state come from one statement: ignored if a newer view exists.
+            if not rows or rows[0].generation != state[0]:
+                continue
+            items = [[r.artist, r.title, r.plays] for r in rows if r.plays is not None]
+            db.execute(
+                update(RankingState)
+                .where(
+                    RankingState.period == period,
+                    RankingState.generation == rows[0].generation,
+                    RankingState.calculated_at == rows[0].calculated_at,
+                )
+                .values(top=items, top_at=rows[0].calculated_at)
+                .execution_options(synchronize_session=False)
+            )
+            db.commit()
+
+
+def _stored_top(db, period, state):
+    """The stored first titles, only if they belong to exactly this published view."""
+    row = db.execute(
+        select(RankingState.top, RankingState.top_at).where(
+            RankingState.period == period,
+            RankingState.generation == state[0],
+            RankingState.calculated_at == state[1],
+            RankingState.exclusion_revision == state[2],
+        )
+    ).first()
+    return row.top if row and row.top is not None and row.top_at == state[1] else None
 
 
 def due(db, now=None):
@@ -731,6 +774,14 @@ def _state_key(db, period, revision):
     return None if state is None else (*state, revision)
 
 
+def _keep(request, cached):
+    with _results_lock:
+        _results[request] = cached
+        _results.move_to_end(request)
+        while len(_results) > RESULTS_KEPT:
+            _results.popitem(last=False)
+
+
 def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=None):
     revision = global_revision(db)
     state = _state_key(db, period, revision)
@@ -741,6 +792,12 @@ def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=
         cached = _results.get(request)
         if cached and cached[0] == state:
             _results.move_to_end(request)
+    if (not cached or cached[0] != state) and state[2] == revision:
+        plain = not (exclusions or station_id or station_ids) and limit <= TOP_KEPT
+        top = _stored_top(db, period, state) if plain else None
+        if top is not None and global_revision(db) == revision:
+            cached = (state, tuple(tuple(item) for item in top[:limit]))
+            _keep(request, cached)
     if not cached or cached[0] != state:
         blacklist = state[2] != revision
         rows = _ranked(db, period, limit, exclusions, station_id, station_ids, blacklist)
@@ -757,11 +814,7 @@ def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=
         items = tuple((r.artist, r.title, r.plays) for r in rows if r.plays is not None)
         state = (first.generation, first.calculated_at, first.exclusion_revision, revision)
         cached = (state, items)
-        with _results_lock:
-            _results[request] = cached
-            _results.move_to_end(request)
-            while len(_results) > RESULTS_KEPT:
-                _results.popitem(last=False)
+        _keep(request, cached)
     (_generation, calculated_at, prepared_under, current), items = cached
     cutoff = calculated_at.replace(tzinfo=UTC)
     days = PERIODS[period]
@@ -790,6 +843,8 @@ def _recount_now(factory, period):
     cutoff = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     try:
         published = _recount(factory, period, cutoff, uuid4().hex)
+        if published:
+            store_top(factory, [period])
     finally:
         cleanup(factory)
     logger.info("Classement %s recompté%s", period, "" if published else " (non publié)")

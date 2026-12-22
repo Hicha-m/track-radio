@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import String, cast, func, or_, select
 
-from app.models import Play, Station, TrackMetadata
+from app.models import Play, Station, TrackMetadata, TrackTotal
 from app.services.exclusions import ExclusionFilters, exclusion_conditions, global_revision
 from app.services.search_text import normalize_search
 from app.services.station_selection import station_ids
@@ -87,11 +87,11 @@ def text_match(column, value, exact=False, unicode=True):
     return column.ilike(f"%{escaped}%", escape="\\")
 
 
-def conditions(filters, unicode=True):
-    values = exclusion_conditions(filters.exclusions, unicode)
+def conditions(filters, unicode=True, model=Play):
+    values = exclusion_conditions(filters.exclusions, unicode, model.artist, model.title)
     for column, value, compare in (
-        (Play.station_id, filters.station_id, "eq"),
-        (Play.track_id, filters.track_id, "eq"),
+        (model.station_id, filters.station_id, "eq"),
+        (model.track_id, filters.track_id, "eq"),
         (Play.source, filters.source, "eq"),
         (Station.enabled, filters.enabled, "eq"),
         (Play.detected_at, filters.since, "ge"),
@@ -110,17 +110,17 @@ def conditions(filters, unicode=True):
                 }[compare](value)
             )
     if filters.station_ids:
-        values.append(Play.station_id.in_(station_ids(filters.station_ids)))
+        values.append(model.station_id.in_(station_ids(filters.station_ids)))
     for term in filters.q.split():
         values.append(
             or_(
                 *(
                     text_match(column, term, unicode=unicode)
-                    for column in (Play.title, Play.artist, Station.name)
+                    for column in (model.title, model.artist, Station.name)
                 )
             )
         )
-    for column, value in ((Play.artist, filters.artist), (Play.title, filters.title)):
+    for column, value in ((model.artist, filters.artist), (model.title, filters.title)):
         if value:
             values.append(text_match(column, value, filters.exact, unicode))
     if filters.raw:
@@ -132,11 +132,11 @@ def conditions(filters, unicode=True):
             else TrackMetadata.primary_genre == filters.genre
         )
         values.append(
-            Play.track_id.not_in(matching)
+            model.track_id.not_in(matching)
             if filters.genre == "__unknown__"
-            else Play.track_id.in_(matching)
+            else model.track_id.in_(matching)
         )
-    missing = or_(Play.artist.is_(None), Play.artist == "")
+    missing = or_(model.artist.is_(None), model.artist == "")
     if filters.artist_status == "missing":
         values.append(missing)
     elif filters.artist_status == "known":
@@ -160,12 +160,63 @@ def explore(db, filters):
     return result
 
 
+def from_totals(db, filters):
+    """Whether totals by title and station answer: no filter on individual plays."""
+    return db.get_bind().dialect.name == "sqlite" and not any(
+        (
+            filters.raw,
+            filters.source,
+            filters.since,
+            filters.until,
+            filters.seen_since,
+            filters.seen_until,
+        )
+    )
+
+
+def totals_query(filters):
+    """The same rows as grouping every play, from one row per title and station.
+
+    Always the current totals: a play collected between two pages counts at once."""
+    total = TrackTotal
+    artist, title = func.min(total.artist), func.min(total.title)
+    count, first, latest = func.sum(total.plays), func.min(total.first_at), func.max(total.last_at)
+    order = {
+        "oldest": (first.asc(), title, artist, total.track_id),
+        "artist": (func.lower(artist), title, total.track_id),
+        "title": (func.lower(title), artist, total.track_id),
+        "frequency": (count.desc(), title, artist, total.track_id),
+    }.get(filters.sort, (latest.desc(), title, artist, total.track_id))
+    # The snapshot bounds identifiers of plays, which totals do not have.
+    where = conditions(filters.model_copy(update={"snapshot_id": None}), model=total)
+    query = (
+        select(
+            artist.label("artist"),
+            title.label("title"),
+            count.label("plays"),
+            func.count(func.distinct(total.station_id)).label("stations"),
+            first.label("first_at"),
+            latest.label("last_at"),
+        )
+        .join(Station, Station.id == total.station_id)
+        .where(*where)
+        .group_by(*grouping_columns(total))
+        .having(count >= filters.min_plays)
+        .order_by(*order)
+    )
+    # Without a title, every row is read: in the order of the table, not through an index
+    # and one random page per row.
+    return query if filters.track_id else query.with_hint(total, "NOT INDEXED", "sqlite")
+
+
 def result_query(db, filters):
     snapshot = filters.snapshot_id
     if snapshot is None:
         snapshot = db.scalar(select(func.max(Play.id))) or 0
     filters = filters.model_copy(update={"snapshot_id": snapshot})
     where = conditions(filters, unicode=db.get_bind().dialect.name == "sqlite")
+    if filters.view == "tracks" and from_totals(db, filters):
+        return totals_query(filters), snapshot
     if filters.view == "tracks":
         artist, title = func.min(Play.artist), func.min(Play.title)
         count = func.count(Play.id)

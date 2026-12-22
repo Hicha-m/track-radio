@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import case, or_, select
 from sqlalchemy.orm import load_only
 
-from app.models import Play, TrackMetadata
+from app.models import Play, TrackMetadata, TrackTotal
 from app.services.exclusions import exclusion_conditions
 from app.services.search_text import normalize_search
 from app.services.track_identity import identity
@@ -508,7 +508,15 @@ async def enrich_progress(client, snapshot):
 
 def backfill_batch(session_factory, cursor):
     with session_factory() as db:
-        rows = list(db.scalars(select(Play).where(Play.id > cursor).order_by(Play.id).limit(200)))
+        # One row per title and station, not every play of the history again after
+        # each restart (hours of random reads on a small server).
+        source = TrackTotal if db.get_bind().dialect.name == "sqlite" else Play
+        rows = db.execute(
+            select(source.id, source.artist, source.title)
+            .where(source.id > cursor)
+            .order_by(source.id)
+            .limit(200)
+        ).all()
         for row in rows:
             ensure_entry(db, row.artist, row.title)
         db.commit()

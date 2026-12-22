@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, event, func, select, update
+from sqlalchemy.orm import sessionmaker
 
 from app.models import (
     GlobalExclusion,
@@ -815,3 +816,57 @@ def test_the_write_lock_only_covers_journal_entries_and_writes(db, history, monk
     assert statements and not any("FROM plays" in sql for sql in statements)
     assert snapshot(db, later) == expected(db, later)
     assert any(t["title"] == "Meanwhile" for t in read(db, "1", 100, now=later)["items"])
+
+
+def test_the_stored_first_titles_equal_the_ranking_and_never_outlive_it(tmp_path):
+    from app.database import make_engine
+    from app.models import Base, Play, Station
+    from app.services import prepared_rankings as rankings
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'top.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime.now(UTC).replace(microsecond=0)
+
+    def add(title, count):
+        with factory() as db:
+            db.add_all(
+                Play(
+                    station_id=1,
+                    artist="A",
+                    title=title,
+                    detected_at=now - timedelta(minutes=5 + n),
+                    last_seen_at=now,
+                    raw_metadata="x",
+                    source="icy",
+                )
+                for n in range(count)
+            )
+            db.commit()
+
+    with factory() as db:
+        db.add(Station(id=1, name="R", slug="r", stream_url="x"))
+        db.commit()
+    for n in range(8):
+        add(f"T{n}", n + 1)
+    rankings.refresh(factory, now)
+
+    def both(limit):
+        with factory() as db:
+            state = rankings._state_key(db, "7", None)
+            stored = rankings._stored_top(db, "7", state)
+            rows = rankings._ranked(db, "7", limit, "", None, (), False)
+        return stored, [[r.artist, r.title, r.plays] for r in rows]
+
+    stored, ranked = both(100)
+    assert stored == ranked and len(stored) == 8
+    with factory() as db:
+        rankings._results.clear()
+        assert [i["title"] for i in rankings.read(db, "7", 3)["items"]] == ["T7", "T6", "T5"]
+    # A view published without its first titles yet: they are computed, never served old.
+    add("T0", 20)
+    rankings._advance(factory, ["7"], (now + timedelta(minutes=1)).replace(tzinfo=None))
+    with factory() as db:
+        assert rankings._stored_top(db, "7", rankings._state_key(db, "7", None)) is None
+        assert rankings.read(db, "7", 1)["items"][0]["title"] == "T0"
+    engine.dispose()
