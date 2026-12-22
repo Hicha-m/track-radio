@@ -7,7 +7,7 @@ from time import monotonic
 
 from app.config import settings
 from app.database import SessionLocal
-from app.services.free_media import Lookup
+from app.services.free_media import Lookup, SearchUnavailable, search_tool
 from app.services.media_discovery import backfill, worker_round
 from app.services.musicbrainz_media import AGENT
 from app.services.musicbrainz_media import Lookup as MusicBrainzLookup
@@ -15,7 +15,7 @@ from app.services.network import metadata_client
 from app.services.supervision import report
 
 
-async def run():
+async def discover():
     heartbeat = Path("data/discovery.heartbeat")
     heartbeat.parent.mkdir(parents=True, exist_ok=True)
     heartbeat.touch()
@@ -24,6 +24,11 @@ async def run():
         client.headers["User-Agent"] = AGENT
         lookup = Lookup(client, MusicBrainzLookup(client))
         while True:
+            try:
+                await search_tool.start()
+            except SearchUnavailable:
+                logging.getLogger(__name__).warning("Outil de recherche non démarré")
+            heartbeat.touch()
             try:
                 if monotonic() >= next_scan:
                     cursor = await asyncio.to_thread(backfill, SessionLocal, cursor)
@@ -47,6 +52,13 @@ async def run():
                 logging.getLogger(__name__).warning("Découverte temporairement indisponible")
             heartbeat.touch()
             await asyncio.sleep(settings.discovery_interval_seconds)
+
+
+async def run():
+    try:
+        await discover()
+    finally:
+        await search_tool.stop()
 
 
 if __name__ == "__main__":

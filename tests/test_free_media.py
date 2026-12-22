@@ -186,36 +186,79 @@ def test_failed_source_keeps_other_media_and_uses_fallback_with_backoff(monkeypa
     assert lookup.pauses["youtube"] > media.monotonic()
 
 
-def test_process_cancellation_kills_child_and_does_not_forward_secrets(monkeypatch):
+class Process:
+    """A fake helper: answers from a list, then never again."""
+
+    def __init__(self, *answers):
+        self.answers = [json.dumps(a).encode() + b"\n" for a in answers]
+        self.requests = []
+        self.returncode = None
+        self.stdin = SimpleNamespace(write=self.requests.append, drain=self.drain)
+        self.stdout = SimpleNamespace(readline=self.readline)
+        self.waiting = asyncio.Event()
+
+    async def drain(self):
+        pass
+
+    async def readline(self):
+        if self.answers:
+            return self.answers.pop(0)
+        self.waiting.set()
+        await asyncio.Event().wait()
+
+    def kill(self):
+        self.returncode = -9
+
+    async def wait(self):
+        return self.returncode
+
+
+def helper(monkeypatch, *processes):
+    pending, environments = list(processes), []
+
+    async def create(*args, **kwargs):
+        assert args[1:] == ("-m", "app.media_search_tools")
+        environments.append(kwargs["env"])
+        return pending.pop(0)
+
+    monkeypatch.setattr(media.asyncio, "create_subprocess_exec", create)
+    return media.SearchTool(), environments
+
+
+def test_one_process_serves_every_search_without_receiving_secrets(monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "secret-test-value")
+    monkeypatch.setenv("YOUTUBE_API_KEY", "secret-test-value")
+
     async def run():
-        started = asyncio.Event()
+        process = Process(
+            {"status": "ready"},
+            {"status": "ok", "items": [1, 2, 3, 4]},
+            {"status": "error", "items": []},
+            {"status": "ok", "items": []},
+        )
+        tool, environments = helper(monkeypatch, process)
+        with pytest.raises(media.SearchUnavailable):
+            await tool.search("youtube", "Not started")
+        await tool.start()
+        assert await tool.search("youtube", "Artist Song") == [1, 2, 3]
+        with pytest.raises(media.SearchUnavailable):
+            await tool.search("web", "Provider error")
+        await tool.start()
+        assert await tool.search("web", "Artist Song") == []
+        assert process.returncode is None and len(environments) == 1
+        assert json.loads(process.requests[0]) == {"kind": "youtube", "query": "Artist Song"}
+        assert not {"ADMIN_TOKEN", "YOUTUBE_API_KEY"} & set(environments[0])
 
-        class Process:
-            returncode = None
+    asyncio.run(run())
 
-            async def communicate(self, body):
-                assert json.loads(body)["kind"] == "youtube"
-                started.set()
-                await asyncio.Event().wait()
 
-            def kill(self):
-                self.returncode = -9
-
-            async def wait(self):
-                return self.returncode
-
-        process = Process()
-
-        async def create(*args, **kwargs):
-            assert args[1:] == ("-m", "app.media_search_tools")
-            assert "ADMIN_TOKEN" not in kwargs["env"] and "YOUTUBE_API_KEY" not in kwargs["env"]
-            return process
-
-        monkeypatch.setenv("ADMIN_TOKEN", "secret-test-value")
-        monkeypatch.setenv("YOUTUBE_API_KEY", "secret-test-value")
-        monkeypatch.setattr(media.asyncio, "create_subprocess_exec", create)
-        task = asyncio.create_task(media.run_tool("youtube", "Artist Song"))
-        await started.wait()
+def test_cancelled_search_kills_the_process(monkeypatch):
+    async def run():
+        process = Process({"status": "ready"})
+        tool, _ = helper(monkeypatch, process)
+        await tool.start()
+        task = asyncio.create_task(tool.search("youtube", "Artist Song"))
+        await process.waiting.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -224,31 +267,50 @@ def test_process_cancellation_kills_child_and_does_not_forward_secrets(monkeypat
     asyncio.run(run())
 
 
-def test_process_timeout_reaps_the_child(monkeypatch):
-    actual_timeout = asyncio.timeout
-    monkeypatch.setattr(media.asyncio, "timeout", lambda duration: actual_timeout(0.01))
+def test_timed_out_process_is_reaped_then_replaced(monkeypatch):
+    async def run():
+        stuck = Process({"status": "ready"})
+        fresh = Process({"status": "ready"}, {"status": "ok", "items": ["fresh"]})
+        tool, environments = helper(monkeypatch, stuck, fresh)
+        tool.SEARCH_SECONDS = 0.01
+        await tool.start()
+        with pytest.raises(media.SearchUnavailable):
+            await tool.search("web", "Artist Song")
+        assert stuck.returncode == -9
+        await tool.start()
+        assert await tool.search("web", "Artist Song") == ["fresh"]
+        assert len(environments) == 2
 
-    class Process:
-        returncode = None
+    asyncio.run(run())
 
-        async def communicate(self, body):
-            await asyncio.Event().wait()
 
-        def kill(self):
-            self.returncode = -9
+def test_a_process_that_never_becomes_ready_is_killed(monkeypatch):
+    async def run():
+        process = Process()
+        tool, _ = helper(monkeypatch, process)
+        tool.START_SECONDS = 0.01
+        with pytest.raises(media.SearchUnavailable):
+            await tool.start()
+        assert process.returncode == -9 and tool.process is None
 
-        async def wait(self):
-            return self.returncode
+    asyncio.run(run())
 
-    process = Process()
 
-    async def create(*args, **kwargs):
-        return process
+def test_the_real_helper_starts_once_and_survives_invalid_requests():
+    async def run():
+        tool = media.SearchTool()
+        try:
+            await tool.start()
+            process = tool.process
+            for query in ("", "x" * 2000):
+                with pytest.raises(media.SearchUnavailable):
+                    await tool.search("youtube", query)
+            await tool.start()
+            assert tool.process is process and process.returncode is None
+        finally:
+            await tool.stop()
 
-    monkeypatch.setattr(media.asyncio, "create_subprocess_exec", create)
-    with pytest.raises(media.SearchUnavailable):
-        asyncio.run(media.run_tool("web", "Artist Song"))
-    assert process.returncode == -9
+    asyncio.run(run())
 
 
 def test_child_adapters_never_download_media_or_use_automatic_backends(monkeypatch):
