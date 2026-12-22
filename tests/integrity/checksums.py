@@ -1,7 +1,12 @@
 """Content checksums of a SQLite database, table by table, in primary key order."""
 
 import hashlib
+import json
 import sqlite3
+
+from app.services.packed_json import unpack
+
+PACKED = {"candidates", "lyrics_candidates", "attempts"}
 
 
 def checksums(path, tables=None):
@@ -17,8 +22,16 @@ def checksums(path, tables=None):
         for name in names:
             digest = hashlib.sha256()
             # Quoted schema names from sqlite_master, not outside input.
-            for row in connection.execute(f'SELECT * FROM "{name}" ORDER BY 1'):
-                digest.update(repr(row).encode())
+            rows = connection.execute(f'SELECT * FROM "{name}" ORDER BY 1')
+            columns = [column[0] for column in rows.description]
+            for row in rows:
+                # By column name and decoded: a migration may reorder columns or change
+                # how proposals are stored, never what they say.
+                content = {
+                    key: json.dumps(unpack(value), sort_keys=True) if key in PACKED else value
+                    for key, value in zip(columns, row, strict=True)
+                }
+                digest.update(repr(sorted(content.items())).encode())
             result[name] = digest.hexdigest()
         return result
 

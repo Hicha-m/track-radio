@@ -2,7 +2,8 @@ import unicodedata
 from functools import lru_cache
 
 
-@lru_cache(maxsize=2048)
+# Every artist and title of the catalogue: a search normalizes them all.
+@lru_cache(maxsize=65536)
 def normalize_search(value):
     return "".join(
         character

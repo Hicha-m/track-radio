@@ -135,3 +135,52 @@ def test_synthetic_plays_carry_their_identity(histories):
         play = db.scalar(select(Play).limit(1))
         assert play.track_id == identity(play.artist, play.title)
     assert NOW.tzinfo is not None
+
+
+def test_searching_titles(histories):
+    """The default search grouped every play: more than 10 s on a year of history."""
+    from app.services.explorer import ExploreFilters, query_results
+
+    def operation(factory, days):
+        with factory() as db:
+            for filters in ({}, {"q": "title 12"}, {"sort": "frequency"}):
+                query_results(db, ExploreFilters(view="tracks", **filters))
+
+    check(*growth(histories, operation), ceiling=6_000_000)
+
+
+def test_values_long_to_read_come_last_in_the_catalogue(histories):
+    """SQLite reaches a column by reading those before it: with 26 KiB of proposals
+    before the state, finding what to enrich read the whole catalogue every 20 s."""
+    from sqlalchemy import text
+
+    with histories[3]["factory"]() as db:
+        columns = [row[1] for row in db.execute(text("PRAGMA table_info(track_metadata)"))]
+    assert columns[-3:] == ["candidates", "lyrics_candidates", "attempts"]
+
+
+def test_the_enrichment_queue_reads_only_what_is_pending(histories):
+    from datetime import datetime
+
+    from sqlalchemy import event
+
+    from app.services.catalog import _enrichment_pending
+
+    factory = histories[3]["factory"]
+    engine, seen = factory.kw["bind"], []
+
+    def record(_connection, _cursor, statement, parameters, *_):
+        seen.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        _enrichment_pending(factory, {"a": 1}, datetime.now(UTC))
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    with engine.connect() as connection:
+        plan = [
+            row[3]
+            for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + seen[0][0], seen[0][1])
+        ]
+    reads = [step for step in plan if "track_metadata" in step]
+    assert reads and all("ix_track_metadata_pending" in step for step in reads), plan
