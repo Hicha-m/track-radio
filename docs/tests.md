@@ -48,6 +48,9 @@ et mesure latences, erreurs, CPU et mémoire anonyme de chaque processus.
 | `spike` | Saut brutal de visiteurs : seulement des refus contrôlés (503, 429), jamais de 500 ni de délai dépassé ; retour à la normale ensuite |
 | `soak` | Longue durée : pas de dérive de latence ; la mémoire ne croît plus en seconde moitié (une fuite croît jusqu'au bout, un cache plafonne) |
 
+Un profil s'arrête d'emblée si le serveur ne lit pas la base de mesure : `sudo`
+retirait `DATABASE_URL` sur le runner et l'on mesurait une base vide.
+
 Le workflow **Performance** les exécute chaque semaine et à la demande, sous
 limites cgroup, et garde les rapports JSON 30 jours. `scripts/loadtest/` (k6)
 reste l'outil de campagne de capacité contre un serveur réel.

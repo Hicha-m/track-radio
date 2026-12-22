@@ -51,6 +51,7 @@ class SecurityMiddleware:
                 policy = (
                     b"default-src 'self'; media-src http: https:; img-src 'self' https:; "
                     b"object-src 'none'; frame-ancestors 'none'; base-uri 'self'; "
+                    b"form-action 'self'; "
                     b"frame-src https://www.youtube-nocookie.com"
                 )
                 if scope["path"] in {"/docs", "/redoc", "/docs/oauth2-redirect"}:

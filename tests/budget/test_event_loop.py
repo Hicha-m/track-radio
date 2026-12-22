@@ -15,18 +15,9 @@ APP = Path(__file__).resolve().parents[2] / "app"
 SESSION_METHODS = {"execute", "scalar", "scalars", "get", "commit", "flush", "add", "delete"}
 SESSION_NAMES = {"db", "session", "source_db", "writer"}
 FACTORIES = {"factory", "session_factory", "SessionLocal"}
-# Administration routes still querying on the event loop; rare, admin only. This
-# list may only shrink: move a route's database work to a thread, then remove it.
-KNOWN = {
-    ("catalog_api.py", "video_search"),
-    ("catalog_api.py", "video_link"),
-    ("catalog_api.py", "spotify_match"),
-    ("catalog_api.py", "search"),
-    ("catalog_api.py", "candidate_artwork"),
-    ("catalog_api.py", "candidate_lyrics"),
-    ("catalog_api.py", "complete_metadata"),
-    ("catalog_api.py", "candidate_preview"),
-}
+# Exceptions, as (file, coroutine). Empty since the administration routes moved their
+# database work to threads: keep it empty.
+KNOWN = set()
 
 
 def own_body(function):

@@ -230,9 +230,13 @@ async def main():
     heartbeat.parent.mkdir(parents=True, exist_ok=True)
     heartbeat.touch()
     async with metadata_client() as client:
-        retry_state, schedule = await asyncio.to_thread(restore_schedule)
+        retry_state, schedule = {}, None
         while True:
             try:
+                if schedule is None:
+                    # Here rather than before the loop: a busy database at start-up
+                    # is retried and does not end the process.
+                    retry_state, schedule = await asyncio.to_thread(restore_schedule)
                 round_id = await collect_round(client, retry_state, schedule)
                 await diagnostics.process_probe(SessionLocal, client, round_id)
                 if time.monotonic() >= next_maintenance:
@@ -242,7 +246,7 @@ async def main():
             except Exception:
                 await asyncio.to_thread(report, SessionLocal, "collector", "error")
                 logger.exception("Cycle de collecte interrompu, nouvel essai au prochain cycle")
-            await asyncio.sleep(next_delay(schedule, time.monotonic()))
+            await asyncio.sleep(next_delay(schedule or {}, time.monotonic()))
 
 
 async def youtube_loop():

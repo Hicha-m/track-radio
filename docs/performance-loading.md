@@ -493,6 +493,26 @@ Limites restantes, hors du code de ce lot :
   cadence, mais l’API, en partie en swap, a des pointes de plusieurs secondes ;
 - chaque déploiement dure environ 45 minutes, dont une vingtaine pendant
   lesquelles la sauvegarde complète de la base (copie puis contrôle d’intégrité
-  borné à 7 minutes) sature le disque et rend le site lent ou indisponible ;
-- les routes d’administration asynchrones du catalogue exécutent encore leurs
-  requêtes SQL sur la boucle d’événements (usage rare, réservé à l’admin).
+  borné à 7 minutes) sature le disque et rend le site lent ou indisponible.
+
+### Redémarrages des workers (22 décembre)
+
+Diagnostic de production sur `0e1b9ca`, 15 h après son déploiement : 7 redémarrages
+du collecteur et 2 de la découverte, sans arrêt mémoire. Toutes les traces se
+terminent dans `supervision.report` sur `database is locked`. Un worker dont une
+écriture échouait notait son erreur dans la même base verrouillée ; cette seconde
+erreur, non rattrapée, arrêtait tout le processus, collecte et préparateur compris.
+Le point de santé étant touché au démarrage, le conteneur paraissait sain.
+
+- L’état des workers est enregistré au mieux : un échec est journalisé, jamais
+  propagé. La reprise du calendrier au démarrage est réessayée dans la boucle
+  (`tests/test_worker.py`, tests qui échouent sans le correctif).
+- Les vérifications de déploiement attendent la fin du redémarrage : recherche
+  YouTube réessayée sur base verrouillée (2 min au plus), première collecte
+  attendue 5 min au lieu de 42 s. Un échec durable reste un échec.
+- Les routes d’administration du catalogue n’exécutent plus de SQL sur la boucle
+  d’événements ; la liste d’exceptions du test de budget est vide.
+- Le workflow `Preparer diagnostics` donne le nombre de redémarrages et leur cause.
+
+Ce qui tient le verrou plus de 5 s n’est pas établi : le disque est lent et
+plusieurs processus écrivent.

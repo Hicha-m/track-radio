@@ -6,10 +6,31 @@ Usage: python scripts/security/zap_verdict.py zap-report.json
 import json
 import sys
 
-# Alerts reviewed and accepted, with their reason. Add one only with a reason.
-ACCEPTED = {
-    # Pages are rendered per request; caching hints are deliberate per route.
-}
+# Alerts reviewed and accepted, as (rule, exact name, only these directives): a rule
+# covers several alerts, and one accepted directive must not hide another one.
+ACCEPTED = [
+    # The player plays the streams of any radio, some over http, and covers come from
+    # the hosts of many catalogues: neither can be listed. Scripts, frames, objects and
+    # forms stay restricted; images and audio run no code.
+    ("10055", "CSP: Wildcard Directive", {"img-src", "media-src"}),
+]
+
+
+def reported_directives(instance):
+    """ZAP ends its explanation with the directives concerned, on their own line."""
+    lines = (instance.get("otherinfo") or "unknown").splitlines()
+    return {part.strip() for part in lines[-1].split(",")}
+
+
+def accepted(alert):
+    instances = alert.get("instances") or []
+    return any(
+        str(alert.get("pluginid")) == rule
+        and alert.get("alert") == name
+        and instances
+        and all(reported_directives(instance) <= directives for instance in instances)
+        for rule, name, directives in ACCEPTED
+    )
 
 
 def main(path):
@@ -19,7 +40,7 @@ def main(path):
         for alert in site.get("alerts", []):
             risk = int(alert.get("riskcode", 0))
             rule = str(alert.get("pluginid"))
-            if risk >= 2 and rule not in ACCEPTED:
+            if risk >= 2 and not accepted(alert):
                 findings.append((risk, rule, alert.get("alert"), alert.get("count")))
     for risk, rule, name, count in sorted(findings, reverse=True):
         print(f"risk {risk} rule {rule}: {name} ({count} instances)")

@@ -35,6 +35,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from run import (  # noqa: E402
@@ -50,6 +52,7 @@ from run import (  # noqa: E402
     wait_ready,
 )
 
+SETTINGS = ("DATABASE_URL", "ADMIN_TOKEN", "PYTHONPATH", "HEAVY_REQUESTS_PER_MINUTE")
 PAGE = "PAGE ACCUEIL COMPLÈTE"
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
@@ -269,6 +272,20 @@ async def campaign(args, base, stations, processes):
     return phases, resources, verdicts
 
 
+def limited(prefix, environment, command):
+    """The command under its prefix. sudo drops the environment (even with -E on some
+    systems), so the settings are given again to the process behind the prefix."""
+    settings = [f"{key}={environment[key]}" for key in SETTINGS]
+    return [*shlex.split(prefix), "env", *settings, *command]
+
+
+def require_data(base):
+    """A server on an empty database answers /health: measuring it means nothing."""
+    status = httpx.get(base + "/api/stations/now-playing", timeout=60).status_code
+    if status != 200:
+        raise RuntimeError(f"Le serveur ne lit pas la base de mesure (HTTP {status}).")
+
+
 @contextmanager
 def stack(args):
     database = args.database.resolve()
@@ -283,27 +300,22 @@ def stack(args):
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
-        [
-            *shlex.split(args.server_prefix),
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            *shlex.split(dockerfile_options()),
-        ],
+        limited(
+            args.server_prefix,
+            environment,
+            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1"]
+            + ["--port", str(port), *shlex.split(dockerfile_options())],
+        ),
         cwd=ROOT,
         env=environment,
     )
     preparer = None
     try:
         wait_ready(base, server)
+        require_data(base)
         if args.preparer:
             preparer = subprocess.Popen(
-                [*shlex.split(args.preparer_prefix), sys.executable, "-c", PREPARER],
+                limited(args.preparer_prefix, environment, [sys.executable, "-c", PREPARER]),
                 cwd=ROOT,
                 env=environment,
             )

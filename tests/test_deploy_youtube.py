@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from pydantic import SecretStr
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.config import settings
@@ -49,3 +50,27 @@ def test_real_youtube_failure_remains_visible_to_deployment(monkeypatch):
     with pytest.raises(SystemExit) as error:
         exec(compile(deployment_check(), "deploy-youtube-check", "exec"), {})
     assert error.value.code == 1
+
+
+@pytest.mark.parametrize("locked,passes", [(2, True), (99, False)])
+def test_a_busy_database_after_the_restart_is_waited_for_but_not_forever(
+    monkeypatch, locked, passes
+):
+    calls = []
+
+    async def busy(*args):
+        calls.append(1)
+        if len(calls) <= locked:
+            raise OperationalError("UPDATE", {}, Exception("database is locked"))
+        return {"status": "matched", "candidates": [{"id": "abcdefghijk"}]}
+
+    monkeypatch.setattr(youtube, "discover", busy)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    check = compile(deployment_check(), "deploy-youtube-check", "exec")
+    if passes:
+        exec(check, {})
+        assert len(calls) == 3
+    else:
+        with pytest.raises(SystemExit):
+            exec(check, {})
+        assert len(calls) == 6

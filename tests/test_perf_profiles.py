@@ -8,6 +8,9 @@ import time
 from argparse import Namespace
 from pathlib import Path
 
+import httpx
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("profiles", ROOT / "scripts/perf/profiles.py")
 profiles = importlib.util.module_from_spec(spec)
@@ -59,3 +62,22 @@ def test_resources_of_a_process_tree_are_measured():
     finally:
         child.kill()
         child.wait()
+
+
+def test_settings_reach_the_server_behind_a_prefix_that_drops_the_environment():
+    environment = {key: "" for key in profiles.SETTINGS} | {"DATABASE_URL": "sqlite:///x.db"}
+    command = profiles.limited(
+        "env -i",  # What sudo did on the CI runner: every request then failed.
+        environment,
+        [sys.executable, "-c", "import os; print(os.environ['DATABASE_URL'])"],
+    )
+    output = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    assert output.strip() == "sqlite:///x.db"
+
+
+def test_a_server_that_cannot_read_the_database_is_not_measured(monkeypatch):
+    monkeypatch.setattr(profiles.httpx, "get", lambda *a, **k: httpx.Response(500))
+    with pytest.raises(RuntimeError):
+        profiles.require_data("http://test")
+    monkeypatch.setattr(profiles.httpx, "get", lambda *a, **k: httpx.Response(200))
+    profiles.require_data("http://test")
