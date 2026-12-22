@@ -1,9 +1,11 @@
 """Small subprocess entry point: public metadata only, never media downloads."""
 
+import importlib
 import json
 import logging
 import re
 import sys
+from contextlib import suppress
 
 
 def youtube_rows(query):
@@ -72,10 +74,9 @@ def web_rows(query):
     ]
 
 
-def main():
-    logging.disable(logging.CRITICAL)
+def answer(line):
     try:
-        request = json.loads(sys.stdin.buffer.read(32768))
+        request = json.loads(line)
         query = request["query"]
         if not isinstance(query, str) or not 1 <= len(query) <= 1200:
             raise ValueError
@@ -85,10 +86,21 @@ def main():
             rows = web_rows(query)
         else:
             raise ValueError
-        response = {"status": "ok", "items": rows}
+        return {"status": "ok", "items": rows}
     except Exception:
-        response = {"status": "error", "items": []}
-    print(json.dumps(response, ensure_ascii=False, allow_nan=False))
+        return {"status": "error", "items": []}
+
+
+def main():
+    """One JSON request per line until stdin closes, one JSON answer per line."""
+    logging.disable(logging.CRITICAL)
+    for library in ("yt_dlp", "ddgs", "ddgs.engines"):
+        # The slow part, done once. A missing library only fails its own searches.
+        with suppress(Exception):
+            importlib.import_module(library)
+    print(json.dumps({"status": "ready"}), flush=True)
+    while line := sys.stdin.buffer.readline(32768):
+        print(json.dumps(answer(line), ensure_ascii=False, allow_nan=False), flush=True)
 
 
 if __name__ == "__main__":

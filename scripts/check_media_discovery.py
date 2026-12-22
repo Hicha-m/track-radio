@@ -18,7 +18,7 @@ def check(factory=SessionLocal):
             state
             and 0
             <= (datetime.now(UTC) - state.heartbeat_at.replace(tzinfo=UTC)).total_seconds()
-            < 180
+            < 300  # As the container health check: a round and its pause can near 180 s.
         )
         eligible = db.scalar(
             select(MediaDiscovery.track_id)

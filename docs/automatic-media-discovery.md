@@ -73,9 +73,14 @@ après arrêt. Les erreurs sont réessayées après 15 minutes, les autres état
 après une journée. Les temporisations fournisseur sont également respectées.
 Les éléments déjà disponibles ne déclenchent aucun appel externe.
 
-Chaque outil synchrone s’exécute dans un sous-processus jetable, avec 25 secondes
-au maximum, trois résultats et une sortie bornée. L’arrêt ou le dépassement de
-délai tue et attend le processus, plutôt que de laisser ses threads tourner.
+Les outils synchrones partagent un seul sous-processus, gardé ouvert entre les
+recherches : sur le serveur de production, dont le CPU est bridé, charger `yt-dlp`
+et ses dépendances a pris 141 secondes, contre environ 6 secondes par recherche
+YouTube ensuite. Un processus par recherche était donc toujours tué avant sa
+première requête. Le démarrage dispose de 240 secondes, chaque recherche de 25,
+avec trois résultats et une sortie bornée. L’arrêt ou le dépassement de délai
+tue et attend le processus, plutôt que de laisser ses threads tourner ; il est
+remplacé au cycle suivant.
 Les secrets du serveur ne lui sont pas transmis. Les étapes YouTube, pochette
 et complément MusicBrainz disposent chacune de 35 secondes. Un résultat valide
 est conservé même si une autre source échoue ; une temporisation protège cette

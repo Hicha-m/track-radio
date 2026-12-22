@@ -48,52 +48,93 @@ class SearchUnavailable(ValueError):
     pass
 
 
-async def run_tool(kind, query):
-    # These libraries are synchronous. A killed subprocess also stops their threads.
-    allowed = {
-        "PATH",
-        "PYTHONPATH",
-        "SYSTEMROOT",
-        "WINDIR",
-        "LANG",
-        "LC_ALL",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "TMPDIR",
-        "TEMP",
-        "TMP",
-    }
-    environment = {k: v for k, v in os.environ.items() if k in allowed}
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "app.media_search_tools",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=environment,
-    )
-    try:
-        async with asyncio.timeout(25):
-            output, _ = await process.communicate(
-                json.dumps({"kind": kind, "query": query}).encode()
+class SearchTool:
+    """One long-lived helper process for the synchronous search libraries.
+
+    Importing them costs seconds of CPU, minutes of wall time on the throttled production
+    server: a process per search was always killed before its first request. A killed
+    process also stops the libraries' threads; the next `start` replaces it."""
+
+    START_SECONDS = 240
+    SEARCH_SECONDS = 25
+
+    def __init__(self):
+        self.process = None
+
+    async def start(self):
+        if self.process and self.process.returncode is None:
+            return
+        allowed = {
+            "PATH",
+            "PYTHONPATH",
+            "SYSTEMROOT",
+            "WINDIR",
+            "LANG",
+            "LC_ALL",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+        }
+        environment = {k: v for k, v in os.environ.items() if k in allowed}
+        try:
+            self.process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "app.media_search_tools",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                env=environment,
             )
-        if process.returncode or len(output) > 32768:
-            raise SearchUnavailable
-        result = json.loads(output)
-        if (
-            not isinstance(result, dict)
-            or result.get("status") != "ok"
-            or not isinstance(result.get("items"), list)
-        ):
-            raise SearchUnavailable
+        except OSError as error:
+            raise SearchUnavailable("Recherche temporairement indisponible") from error
+        if (await self._reply(self.START_SECONDS)).get("status") != "ready":
+            await self.stop()
+            raise SearchUnavailable("Recherche temporairement indisponible")
+
+    async def search(self, kind, query):
+        if not self.process or self.process.returncode is not None:
+            raise SearchUnavailable("Recherche non démarrée")
+        self.process.stdin.write(json.dumps({"kind": kind, "query": query}).encode() + b"\n")
+        result = await self._reply(self.SEARCH_SECONDS)
+        if result.get("status") != "ok" or not isinstance(result.get("items"), list):
+            raise SearchUnavailable("Recherche temporairement indisponible")
         return result["items"][:3]
-    except (ValueError, TimeoutError, OSError) as error:
-        raise SearchUnavailable("Recherche temporairement indisponible") from error
-    finally:
-        if process.returncode is None:
+
+    async def _reply(self, seconds):
+        answered = False
+        try:
+            async with asyncio.timeout(seconds):
+                await self.process.stdin.drain()
+                line = await self.process.stdout.readline()
+            if not line.endswith(b"\n") or len(line) > 32768:
+                raise SearchUnavailable("Recherche temporairement indisponible")
+            result = json.loads(line)
+            if not isinstance(result, dict):
+                raise SearchUnavailable("Recherche temporairement indisponible")
+            answered = True
+            return result
+        except (ValueError, TimeoutError, OSError) as error:
+            raise SearchUnavailable("Recherche temporairement indisponible") from error
+        finally:
+            # A late answer must never be read as the answer to the next search.
+            if not answered:
+                await self.stop()
+
+    async def stop(self):
+        process, self.process = self.process, None
+        if process and process.returncode is None:
             process.kill()
             await process.wait()
+
+
+search_tool = SearchTool()
+
+
+async def run_tool(kind, query):
+    return await search_tool.search(kind, query)
 
 
 def spotify_track(value):
