@@ -27,7 +27,7 @@ with engine.connect() as connection:
             continue
         columns = [r[1] for r in run(f'PRAGMA table_info("{table}")')]
         try:
-            low, high = run(f'SELECT min(rowid), max(rowid) FROM "{table}"').one()
+            low, high = run(f'SELECT min(rowid), max(rowid) FROM "{table}"').one()  # noqa: S608
         except Exception:  # noqa: S112
             continue
         if low is None:
@@ -45,7 +45,7 @@ with engine.connect() as connection:
             )
         marks = ",".join("?" * len(ids))
         sizes = run(
-            "SELECT "
+            "SELECT "  # noqa: S608
             + ",".join(f'avg(length(CAST("{c}" AS BLOB)))' for c in columns)
             + f' FROM "{table}" WHERE rowid IN ({marks})',  # noqa: S608
             *ids,

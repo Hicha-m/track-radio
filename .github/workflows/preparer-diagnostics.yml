@@ -47,6 +47,3 @@ jobs:
           done'
       - name: Where the time goes (host and containers, aggregates only)
         run: ssh ubuntu@129.151.250.229 'bash -s' < scripts/diagnose_host.sh
-      - name: What fills the database (counts and sampled sizes, no contents)
-        run: |
-          ssh ubuntu@129.151.250.229 'cd track-radio && docker compose -f compose.yaml exec -T api python -' < scripts/diagnose_storage.py
