@@ -6,6 +6,7 @@ base_url=${1:?Base URL required}
 runtime=(
   app migrations config alembic.ini Dockerfile requirements.lock
   compose.production.yaml .env.example scripts/deploy.sh scripts/backup_sqlite.py
+  scripts/prune_deployments.sh
   scripts/configure_lastfm.py scripts/seed.py scripts/stations.py scripts/check_lastfm.py
   scripts/check_collection_diagnostics.py scripts/check_media_discovery.py
   scripts/observe_collection.py

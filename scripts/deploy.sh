@@ -140,3 +140,6 @@ compose exec -T api python scripts/check_collection_diagnostics.py
 compose exec -T api python scripts/observe_collection.py --seconds 360
 compose exec -T discovery python scripts/check_media_discovery.py
 echo 'Deployment healthy'
+# Bounded and never fatal: what is left is removed by the next deployment.
+timeout --kill-after=10 300 bash "$release/scripts/prune_deployments.sh" "$image" ||
+  echo '[deploy] Retention incomplete: the next deployment resumes it.' >&2
