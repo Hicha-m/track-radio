@@ -1,5 +1,8 @@
 FROM python:3.12-slim AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
+# glibc gives groups of threads their own memory arenas, which fragment: resident memory
+# climbed for as long as requests came. Two arenas: it levels off, at the same latency.
+ENV MALLOC_ARENA_MAX=2
 WORKDIR /app
 COPY requirements.lock ./
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock

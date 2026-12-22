@@ -516,3 +516,23 @@ Le point de santé étant touché au démarrage, le conteneur paraissait sain.
 
 Ce qui tient le verrou plus de 5 s n’est pas établi : le disque est lent et
 plusieurs processus écrivent.
+
+### Mémoire de l’API en endurance (22 décembre)
+
+La mémoire anonyme montait tant que durait la charge (66 à 348 Mio en 24 min sous
+limites, encore +45 Mio sur la seconde moitié). Aucun objet Python ne
+s’accumulait : c’est la fragmentation des arènes de glibc, multipliées par les
+threads. Comparaison sur 400 s à 15 visiteurs, mêmes requêtes (≈ 30 500) :
+
+| Variante | Fin | Hausse en seconde moitié | p95 de la page, dernier quart |
+| --- | ---: | ---: | ---: |
+| Référence | 239 Mio | +24 Mio | 647 ms |
+| Sans préparateur | 219 Mio | +21 Mio | 687 ms |
+| Sans pochettes | 236 Mio | +31 Mio | 322 ms |
+| `MALLOC_ARENA_MAX=2` | 118 Mio | +0,1 Mio | 596 ms |
+
+L’image fixe donc `MALLOC_ARENA_MAX=2` ; les profils de charge reprennent la valeur
+du `Dockerfile`.
+
+Endurance de 24 min refaite avec ce réglage : 113 Mio, stables sur toute la seconde
+moitié (+0,3 Mio), p95 de la page inchangé.
