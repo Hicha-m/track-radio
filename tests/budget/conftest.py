@@ -96,8 +96,9 @@ def histories(tmp_path_factory):
         meter = Meter()
         engine = make_engine(url, pool_size=4, max_overflow=2)
 
-        @event.listens_for(engine, "connect")
-        def install(connection, _record, meter=meter):
+        # At each checkout: a request's time budget removes the handler when it ends.
+        @event.listens_for(engine, "checkout")
+        def install(connection, _record, _proxy, meter=meter):
             connection.set_progress_handler(meter.tick, STEP)
 
         factory = sessionmaker(bind=engine, expire_on_commit=False)

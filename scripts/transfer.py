@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, DateTime, MetaData, Table, func, insert, inspect, null, select
+from sqlalchemy import JSON, Column, DateTime, MetaData, Table, func, insert, inspect, null, select
 
 from app.database import engine
 from app.models import (
@@ -22,6 +22,7 @@ from app.models import (
     WorkerState,
     YouTubeMatch,
 )
+from app.services.packed_json import PackedJSON
 
 TABLES = {
     "stations": Station.__table__,
@@ -54,7 +55,13 @@ def export_data(path):
                 raise ValueError(f"Table manquante : {name}")
             counts[name] = 0
             # A current binary can also back up a database awaiting migrations.
-            actual = Table(name, MetaData(), autoload_with=connection)
+            present = {c["name"] for c in inspect(connection).get_columns(name)}
+            packed = [
+                Column(c.name, PackedJSON)
+                for c in TABLES[name].columns
+                if isinstance(c.type, PackedJSON) and c.name in present
+            ]
+            actual = Table(name, MetaData(), *packed, autoload_with=connection)
             for row in connection.execute(select(actual)).mappings().yield_per(250):
                 output.write(json.dumps({"table": name, "row": dict(row)}, default=str) + "\n")
                 counts[name] += 1

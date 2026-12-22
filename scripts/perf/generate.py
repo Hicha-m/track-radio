@@ -16,6 +16,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from app.services.packed_json import pack  # noqa: E402
+
 INSERT_PLAY = (
     "INSERT INTO plays(track_id, station_id, artist, title, raw_metadata, detected_at, "
     "last_seen_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
@@ -23,8 +27,8 @@ INSERT_PLAY = (
 INSERT_METADATA = (
     "INSERT INTO track_metadata(id, artist, title, status, provider, selected, candidates, "
     "lyrics, lyrics_candidates, manual, checked_at, lyrics_status, automatic_done, attempts, "
-    "revision, primary_genre) VALUES (?, ?, ?, 'matched', 'deezer', ?, ?, NULL, '[]', 0, ?, "
-    "'not_found', 1, '{}', 0, ?)"
+    "revision, primary_genre) VALUES (?, ?, ?, 'matched', 'deezer', ?, ?, NULL, ?, 0, ?, "
+    "'not_found', 1, ?, 0, ?)"
 )
 GENRES = ["Pop", "Rap/Hip Hop", "Dance", "R&B", "Rock", "Electro", "Variété française"]
 
@@ -52,6 +56,34 @@ def selected(track_id, artist, title, number, rng):
     }
 
 
+def proposals(choice, words, rng):
+    """Candidates, lyrics proposals and attempts of the sizes measured in production.
+
+    About 26 KiB per entry before compression: with light entries, measurements missed
+    that reading the catalogue was the heaviest work of the server."""
+
+    def text(length):
+        return " ".join(rng.choices(words, k=length // 5))[:length]
+
+    candidates = [
+        {
+            **choice,
+            "provider_id": str(rng.randrange(10**9)),
+            "title": text(20),
+            "album": text(20),
+            "cover_url": f"https://cdn-images.dzcdn.net/images/cover/{rng.getrandbits(128):032x}.jpg",
+            "preview_url": f"https://cdnt-preview.dzcdn.net/api/1/1/{rng.getrandbits(256):064x}.mp3",
+        }
+        for _ in range(14)
+    ]
+    lyrics = [
+        {"id": str(n), "title": text(20), "plain": text(1500), "synced": text(1900)}
+        for n in range(rng.randint(0, 6))
+    ]
+    attempts = {"deezer": {"status": "matched", "candidates": candidates}}
+    return pack(candidates), pack(lyrics), pack(attempts)
+
+
 def generate(path: Path, days: int, tracks: int, seed: int, plays_per_hour: float) -> dict:
     sys.path.insert(0, str(ROOT))
     from app.services.track_identity import identity
@@ -72,17 +104,22 @@ def generate(path: Path, days: int, tracks: int, seed: int, plays_per_hour: floa
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     checked = now.isoformat(" ")
     metadata = []
+    letters = "abcdefghijklmnopqrstuvwxyzéàè"
+    words = ["".join(rng.choices(letters, k=rng.randint(2, 9))) for _ in range(6000)]
     for number, ((artist, title), key) in enumerate(zip(catalogue, keys, strict=True)):
         if rng.random() < 0.85:
             choice = selected(key, artist, title, number, rng)
+            candidates, lyrics, attempts = proposals(choice, words, rng)
             metadata.append(
                 (
                     key,
                     artist,
                     title,
                     json.dumps(choice),
-                    json.dumps([choice] * 4),
+                    candidates,
+                    lyrics,
                     checked,
+                    attempts,
                     choice["genres"][0],
                 )
             )
