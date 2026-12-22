@@ -165,7 +165,7 @@ Ils couvrent notamment la navigation sans interruption du lecteur, les formats m
 
 ## Déploiement et exploitation
 
-Les pushes sur `master` déclenchent la **CI** : tests Python et JavaScript, Ruff, audit des dépendances, migrations et vérification de démarrage Docker. Après succès, la **CD** publie l’image sur GHCR et déploie la version validée sur le serveur configuré, avec sauvegarde préalable et contrôles de santé. Après un déploiement réussi, seules les 2 dernières sauvegardes complètes et les images des 2 dernières versions sont conservées sur le serveur (`scripts/prune_deployments.sh`).
+Les pushes sur `master` déclenchent la **CI** : tests Python et JavaScript, Ruff, audit des dépendances, migrations et vérification de démarrage Docker. Après succès, la **CD** publie l’image sur GHCR et déploie la version validée sur le serveur configuré, avec sauvegarde préalable et contrôles de santé. Dès que les conteneurs de la nouvelle version sont sains, seules les 2 dernières sauvegardes complètes et les images des 2 dernières versions sont conservées sur le serveur (`scripts/prune_deployments.sh`).
 
 - [Workflows CI/CD](.github/workflows) : configuration des contrôles et du déploiement.
 - [`GET /health`](docs/guide-technique.md#santé-des-conteneurs) : santé de l’API ; `/api/version` expose la révision et l’empreinte des assets.

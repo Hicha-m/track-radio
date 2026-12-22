@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Retention after a healthy deployment: keeps the newest full database snapshots and
+# Retention once the new containers are healthy: keeps the newest full database snapshots and
 # the images of the current and previous versions. Run from the production directory.
 set -Eeuo pipefail
 keep=2

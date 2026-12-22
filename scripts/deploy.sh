@@ -95,6 +95,11 @@ if ! compose up -d --wait --wait-timeout 420; then
     exit 1
   fi
 fi
+# As soon as the containers are healthy: the checks below can fail for reasons unrelated
+# to this version, and every such run would leave one more full snapshot behind.
+# Bounded and never fatal: what is left is removed by the next deployment.
+timeout --kill-after=10 300 bash "$release/scripts/prune_deployments.sh" "$image" ||
+  echo '[deploy] Retention incomplete: the next deployment resumes it.' >&2
 if [[ -s "$release/lastfm.key" ]]; then
   # Optional provider: a failure is a GitHub warning with its status, not a failed deploy.
   compose exec -T api python scripts/check_lastfm.py
@@ -140,6 +145,3 @@ compose exec -T api python scripts/check_collection_diagnostics.py
 compose exec -T api python scripts/observe_collection.py --seconds 360
 compose exec -T discovery python scripts/check_media_discovery.py
 echo 'Deployment healthy'
-# Bounded and never fatal: what is left is removed by the next deployment.
-timeout --kill-after=10 300 bash "$release/scripts/prune_deployments.sh" "$image" ||
-  echo '[deploy] Retention incomplete: the next deployment resumes it.' >&2
