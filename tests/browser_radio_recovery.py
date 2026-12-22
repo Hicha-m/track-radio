@@ -90,7 +90,10 @@ with tempfile.TemporaryDirectory(prefix="radio-recovery-") as directory:
                 )
                 assert len(requests) == 2
                 page.clock.run_for(1000)
-                assert page.locator("#radio-player").evaluate("a => a.currentTime > 0")
+                # Audio plays in real time, whatever the page's simulated clock says.
+                page.wait_for_function(
+                    "() => document.querySelector('#radio-player').currentTime > 0"
+                )
                 # Pause/resume and internal navigation keep the healthy connection.
                 page.locator("#player-toggle").click()
                 assert page.locator("#radio-player").evaluate("a => a.muted && !a.paused")
