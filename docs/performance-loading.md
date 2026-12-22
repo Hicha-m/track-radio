@@ -536,3 +536,45 @@ du `Dockerfile`.
 
 Endurance de 24 min refaite avec ce réglage : 113 Mio, stables sur toute la seconde
 moitié (+0,3 Mio), p95 de la page inchangé.
+
+## Base allégée (22 décembre 2026)
+
+### Mesures de production
+
+| Mesure | Valeur |
+| --- | --- |
+| CPU retiré par l’hébergeur (*steal*) | 79 % sur 20 à 60 s ; 34 % depuis le démarrage |
+| Mémoire | 951 Mio, ≈ 500 Mio en swap ; attente mémoire 14 à 45 % du temps |
+| Disque | 95 % plein : 16 copies de déploiement de 1,4 Gio |
+| Lectures du collecteur | 23 Gio en 4 h 40, pour une base de 1,4 Gio |
+| Passages / fiches | ≈ 383 000 / ≈ 22 200 |
+| Taille d’une fiche | ≈ 27 Kio, dont 26 Kio de propositions rarement lues |
+
+Le collecteur cherchait les fiches à enrichir toutes les 20 s sans index utile, et
+les colonnes testées se trouvaient après ces 26 Kio : SQLite devait les traverser.
+La base synthétique, aux fiches légères, ne pouvait pas le montrer.
+
+### Changements (migration 0023)
+
+- `track_metadata` : état et affichage en tête de ligne, propositions en fin,
+  compressées (zlib, sans perte) et chargées seulement à la demande ; index partiel
+  des fiches en attente.
+- `track_totals` : totaux par titre et radio, tenus par déclencheurs. La recherche de
+  titres sans filtre de date ne regroupe plus tout l’historique. Elle utilise toujours
+  les totaux du moment : `snapshot_id` ne s’y applique pas entre deux pages.
+- Premiers titres de chaque classement enregistrés à la publication.
+- Index `ix_plays_track_id` et `ix_plays_title` retirés (redondant, inutilisé).
+- Déploiement : trois copies de la base gardées, refus si l’espace manque.
+
+| Base de 1,12 million de passages, poste de développement | Avant | Après |
+| --- | ---: | ---: |
+| Fiches à enrichir (toutes les 20 s), lu | 49 Mio | 0,1 Mio |
+| Rattrapage du catalogue (toutes les 20 s), lu | 5,2 Mio | 0,4 Mio |
+| Recherche par défaut | 5,7 s | 0,6 s |
+| Recherche par texte | 5,5 s | 0,6 s |
+| Classement 7 jours, première lecture | 13 ms | 1,2 ms |
+| Recherches en erreur sous charge | 16 sur 16 | 0 sur 36 |
+
+Les résultats de recherche avant et après sont identiques. Ces durées ne valent pas
+pour la production, qu’il faut mesurer après déploiement. La base garde sa taille sur
+le disque tant qu’un `VACUUM` n’est pas fait ; l’espace libéré est réutilisé.

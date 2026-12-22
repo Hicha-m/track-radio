@@ -1,7 +1,20 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, event
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    event,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from app.services.packed_json import PackedJSON
 
 
 class Base(DeclarativeBase):
@@ -33,25 +46,41 @@ class TrackMetadata(Base):
         Index(
             "ix_track_metadata_review_cover", "artist", "title", "status", "lyrics_status", "id"
         ).ddl_if(dialect="sqlite"),
+        # The enrichment queue: the few entries still to process.
+        Index(
+            "ix_track_metadata_pending",
+            "retry_at",
+            "id",
+            sqlite_where=text("manual IS 0 AND automatic_done IS 0"),
+        ).ddl_if(dialect="sqlite"),
     )
+    # Order matters on SQLite: a value placed after long ones is reached only by reading
+    # them. State first, then what pages display, then the bulky proposals.
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     artist: Mapped[str | None] = mapped_column(String(300), nullable=True)
     title: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(20), default="pending")
     provider: Mapped[str] = mapped_column(String(20), default="deezer")
-    temporary_cover_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    selected: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    candidates: Mapped[list] = mapped_column(JSON, default=list)
-    lyrics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    lyrics_candidates: Mapped[list] = mapped_column(JSON, default=list)
     manual: Mapped[bool] = mapped_column(Boolean, default=False)
-    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    lyrics_status: Mapped[str] = mapped_column(String(20), default="pending")
     automatic_done: Mapped[bool] = mapped_column(Boolean, default=False)
-    attempts: Mapped[dict] = mapped_column(JSON, default=dict)
+    lyrics_status: Mapped[str] = mapped_column(String(20), default="pending")
     revision: Mapped[int] = mapped_column(Integer, default=0)
     primary_genre: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
-    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    temporary_cover_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    selected: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    lyrics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Loaded together, only when read: administration and enrichment.
+    candidates: Mapped[list] = mapped_column(
+        PackedJSON, default=list, deferred=True, deferred_group="proposals"
+    )
+    lyrics_candidates: Mapped[list] = mapped_column(
+        PackedJSON, default=list, deferred=True, deferred_group="proposals"
+    )
+    attempts: Mapped[dict] = mapped_column(
+        PackedJSON, default=dict, deferred=True, deferred_group="proposals"
+    )
 
 
 class Station(Base):
@@ -93,10 +122,10 @@ class Play(Base):
         Index("ix_plays_track_station_detected", "track_id", "station_id", "detected_at"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    track_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    track_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     station_id: Mapped[int] = mapped_column(ForeignKey("stations.id", ondelete="CASCADE"))
     artist: Mapped[str | None] = mapped_column(String(300), nullable=True)
-    title: Mapped[str] = mapped_column(String(500), index=True)
+    title: Mapped[str] = mapped_column(String(500))
     raw_metadata: Mapped[str] = mapped_column(Text)
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -241,6 +270,21 @@ class RankingChange(Base):
     delta: Mapped[int] = mapped_column(Integer)
 
 
+class TrackTotal(Base):
+    """Plays of one title on one station, over the whole history (SQLite triggers)."""
+
+    __tablename__ = "track_totals"
+    __table_args__ = (Index("ix_track_totals_key", "track_id", "station_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    station_id: Mapped[int] = mapped_column(Integer)
+    track_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    artist: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    title: Mapped[str] = mapped_column(String(500))
+    plays: Mapped[int] = mapped_column(Integer)
+    first_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class RankingExclusion(Base):
     """Blacklist entries applied to a period's prepared counts.
 
@@ -262,6 +306,10 @@ class RankingState(Base):
     generation: Mapped[str] = mapped_column(String(32))
     # Last journal entry already applied; None forces a full recount.
     change_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # First titles of the all-stations view published at top_at: the page most visited
+    # reads one row instead of ranking the whole period.
+    top: Mapped[list | None] = mapped_column(PackedJSON, nullable=True, deferred=True)
+    top_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class RankingCount(Base):
@@ -292,6 +340,7 @@ class RankingCount(Base):
 
 @event.listens_for(Base.metadata, "after_create")
 def initialize_ranking_changes(metadata, connection, **kw):
-    from app.services.ranking_changes import install
+    from app.services import ranking_changes, track_totals
 
-    install(connection)
+    ranking_changes.install(connection)
+    track_totals.install(connection)

@@ -17,6 +17,23 @@ docker pull "$image"
 # Preserve the previous configuration and take a snapshot using the running image,
 # before new migrations or station synchronization can change the database.
 if [[ -f compose.yaml ]]; then
+  # Every deployment leaves a full copy of the database: without rotation they filled
+  # the disk (95 % on 2026-12-22). The most recent ones are kept, whatever happens next.
+  keep=${BACKUPS_KEPT:-3}
+  [[ $keep =~ ^[1-9][0-9]*$ ]] || { echo 'BACKUPS_KEPT must be at least 1' >&2; exit 1; }
+  mapfile -t snapshots < <(find backups -mindepth 2 -maxdepth 2 -name database.sqlite \
+    -path 'backups/20*T*Z/*' -size +0 | sort)
+  for ((i = 0; i < ${#snapshots[@]} - keep; i++)); do
+    echo "[deploy] Removing the old database copy ${snapshots[i]}."
+    rm -f -- "${snapshots[i]}"
+  done
+  # The snapshot, then its archive, exist together for a moment.
+  database_mib=$(compose exec -T api stat -c %s /app/data/radio.db | awk '{print int($1 / 1048576)}')
+  free_mib=$(df -Pm . | awk 'NR == 2 {print $4}')
+  if ((free_mib < database_mib * 2 + 512)); then
+    echo "Only $free_mib MiB free for two copies of $database_mib MiB: nothing deployed." >&2
+    exit 1
+  fi
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   archive="backups/$stamp"
   mkdir "$archive"
