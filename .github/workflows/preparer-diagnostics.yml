@@ -30,7 +30,7 @@ jobs:
           ssh ubuntu@129.151.250.229 'uptime; free -m | head -3; cd track-radio && docker compose -f compose.yaml ps --format "{{.Service}} {{.Status}}" && docker stats --no-stream --format "{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}} io={{.BlockIO}}"'
       - name: Prepared rankings state (counts only, no titles)
         run: |
-          ssh ubuntu@129.151.250.229 'cd track-radio && docker compose -f compose.yaml exec -T api python -' < scripts/diagnose_preparer.py
+          ssh ubuntu@129.151.250.229 'cd track-radio && docker compose -f compose.yaml exec -T api timeout 240 python -' < scripts/diagnose_preparer.py
       - name: Preparer log lines (periods and reasons only)
         run: |
           # The preparer's messages carry a period and a reason, never titles.
@@ -45,5 +45,3 @@ jobs:
               grep -oE "^  File \"/app/[^\"]+\", line [0-9]+, in [A-Za-z_]+|^[A-Za-z_.0-9]+(Error|Exception|Exit|Interrupt)(: \(sqlite3\.[A-Za-z]+\) (database is locked|disk I/O error|interrupted))?" |
               sort | uniq -c | sort -rn | head -30
           done'
-      - name: Where the time goes (host and containers, aggregates only)
-        run: ssh ubuntu@129.151.250.229 'bash -s' < scripts/diagnose_host.sh
