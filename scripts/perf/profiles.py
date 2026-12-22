@@ -26,6 +26,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import shlex
 import signal
 import statistics
@@ -52,7 +53,13 @@ from run import (  # noqa: E402
     wait_ready,
 )
 
-SETTINGS = ("DATABASE_URL", "ADMIN_TOKEN", "PYTHONPATH", "HEAVY_REQUESTS_PER_MINUTE")
+SETTINGS = (
+    "DATABASE_URL",
+    "ADMIN_TOKEN",
+    "PYTHONPATH",
+    "HEAVY_REQUESTS_PER_MINUTE",
+    "MALLOC_ARENA_MAX",
+)
 PAGE = "PAGE ACCUEIL COMPLÈTE"
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
@@ -295,6 +302,10 @@ def stack(args):
         "ADMIN_TOKEN": "",
         "PYTHONPATH": str(ROOT),
         "HEAVY_REQUESTS_PER_MINUTE": "0",
+        # As in the production image, or the memory measured is not production's.
+        "MALLOC_ARENA_MAX": re.search(
+            r"^ENV MALLOC_ARENA_MAX=(\d+)$", (ROOT / "Dockerfile").read_text(), re.M
+        ).group(1),
     }
     subprocess.run([sys.executable, "-c", PREPARE_ONCE], cwd=ROOT, env=environment, check=True)
     port = free_port()
