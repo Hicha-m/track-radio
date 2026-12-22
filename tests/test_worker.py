@@ -1,6 +1,8 @@
 import asyncio
 
 import pytest
+from pydantic import SecretStr
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.config import settings
@@ -318,3 +320,69 @@ function DG() { this.execute=()=> 'HMAC radiofrance_web:'+'A'.repeat(43); }
         db.commit()
         assert public_metadata(entry)["cover_url"] == "https://example.test/official.jpg"
         assert db.query(Play).count() == 1
+
+
+def locked(*args, **kwargs):
+    raise OperationalError("UPDATE worker_states", {}, Exception("database is locked"))
+
+
+@pytest.mark.regression
+def test_a_locked_database_never_ends_the_worker_process(monkeypatch):
+    """December 2026: the error handlers wrote to the same locked database, raised
+    again and ended every loop of the process, which restarted continuously."""
+    from app import worker
+    from app.services.catalog import enrichment_loop
+
+    monkeypatch.setattr("app.worker.SessionLocal", locked)
+    monkeypatch.setattr(settings, "youtube_api_key", SecretStr("test-only"))
+    pauses = []
+    pause = asyncio.sleep
+
+    async def short(seconds):
+        pauses.append(seconds)
+        await pause(0.001)
+
+    monkeypatch.setattr("asyncio.sleep", short)
+
+    async def run():
+        loops = [
+            asyncio.create_task(loop)
+            for loop in (worker.main(), worker.youtube_loop(), enrichment_loop(locked))
+        ]
+        async with asyncio.timeout(20):
+            while len(pauses) < 12:
+                await pause(0.01)
+        alive = [not loop.done() for loop in loops]
+        for loop in loops:
+            loop.cancel()
+        await asyncio.gather(*loops, return_exceptions=True)
+        return alive
+
+    assert asyncio.run(run()) == [True, True, True]
+
+
+@pytest.mark.regression
+def test_a_locked_database_never_ends_the_discovery_process(monkeypatch):
+    from app import discovery_worker
+
+    class Stopped(Exception):
+        pass
+
+    pauses = []
+
+    async def short(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 3:
+            raise Stopped
+
+    monkeypatch.setattr(discovery_worker, "SessionLocal", locked)
+    monkeypatch.setattr("asyncio.sleep", short)
+    with pytest.raises(Stopped):
+        asyncio.run(discovery_worker.run())
+
+
+def test_an_unknown_operational_event_is_still_refused():
+    from app.services.supervision import report
+
+    with pytest.raises(ValueError):
+        report(locked, "collector", "unknown")

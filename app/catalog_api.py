@@ -1,5 +1,6 @@
 """Read stored metadata; authenticated searches and corrections."""
 
+import asyncio
 from collections import OrderedDict
 from datetime import UTC, datetime
 from time import monotonic
@@ -35,8 +36,6 @@ Db = Annotated[Session, Depends(get_db)]
 async def youtube_video(
     key: str, request: Request, db: Db, exclusions: str = Query("", max_length=12000)
 ):
-    import asyncio
-
     from app.services.youtube import discover
 
     # SQLite reads run in a worker thread, never on the event loop.
@@ -124,12 +123,15 @@ def video_state(key: str, request: Request, db: Db):
 async def video_search(key: str, request: Request, db: Db):
     from app.services.youtube import discover
 
-    entry = find(db, key)
-    video_visible(request, db, entry.artist, entry.title)
-    artist, title = entry.artist, entry.title
-    db.commit()
+    def recording():
+        entry = find(db, key)
+        video_visible(request, db, entry.artist, entry.title)
+        db.commit()
+        return entry.artist, entry.title
+
+    artist, title = await asyncio.to_thread(recording)
     result = await discover(artist, title, db, key, refresh=True)
-    video_visible(request, db, artist, title)
+    await asyncio.to_thread(video_visible, request, db, artist, title)
     return result
 
 
@@ -192,48 +194,57 @@ async def video_link(key: str, payload: YouTubeLink, request: Request, db: Db):
         video_id_from_url(payload.url)
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
-    entry = find(db, key)
-    video_visible(request, db, entry.artist, entry.title)
-    artist, title, revision = entry.artist, entry.title, entry.revision
-    previous = db.get(YouTubeMatch, key)
-    if (previous.revision if previous else 0) != payload.revision:
-        raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
-    db.commit()
+
+    def expected():
+        entry = find(db, key)
+        video_visible(request, db, entry.artist, entry.title)
+        artist, title, revision = entry.artist, entry.title, entry.revision
+        previous = db.get(YouTubeMatch, key)
+        if (previous.revision if previous else 0) != payload.revision:
+            raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
+        db.commit()
+        return artist, title, revision
+
+    artist, title, revision = await asyncio.to_thread(expected)
     candidate = await verify_link(artist, title, payload.url)
-    db.expire_all()
-    entry = find(db, key)
-    video_visible(request, db, entry.artist, entry.title)
-    if entry.revision != revision:
-        raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
-    queue(db, key, artist, title)
-    previous = db.get(YouTubeMatch, key, populate_existing=True)
-    candidates = [
-        candidate,
-        *[c for c in (previous.candidates or []) if c.get("id") != candidate["id"]],
-    ][:10]
-    changed = db.execute(
-        update(YouTubeMatch)
-        .where(
-            YouTubeMatch.track_id == key,
-            YouTubeMatch.revision == payload.revision,
+
+    def store():
+        db.expire_all()
+        entry = find(db, key)
+        video_visible(request, db, entry.artist, entry.title)
+        if entry.revision != revision:
+            raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
+        queue(db, key, artist, title)
+        previous = db.get(YouTubeMatch, key, populate_existing=True)
+        candidates = [
+            candidate,
+            *[c for c in (previous.candidates or []) if c.get("id") != candidate["id"]],
+        ][:10]
+        changed = db.execute(
+            update(YouTubeMatch)
+            .where(
+                YouTubeMatch.track_id == key,
+                YouTubeMatch.revision == payload.revision,
+            )
+            .values(
+                selected=candidate,
+                candidates=candidates,
+                status="matched",
+                manual=True,
+                checked_at=datetime.now(UTC),
+                retry_at=None,
+                lease_until=None,
+                revision=payload.revision + 1,
+            )
         )
-        .values(
-            selected=candidate,
-            candidates=candidates,
-            status="matched",
-            manual=True,
-            checked_at=datetime.now(UTC),
-            retry_at=None,
-            lease_until=None,
-            revision=payload.revision + 1,
-        )
-    )
-    if changed.rowcount != 1:
-        db.rollback()
-        raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
-    db.commit()
-    db.expire_all()
-    return public(db.get(YouTubeMatch, key))
+        if changed.rowcount != 1:
+            db.rollback()
+            raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
+        db.commit()
+        db.expire_all()
+        return public(db.get(YouTubeMatch, key))
+
+    return await asyncio.to_thread(store)
 
 
 class Search(BaseModel):
@@ -359,13 +370,19 @@ async def spotify_match(
     title: str = Query(..., min_length=1, max_length=500),
 ):
     # Only resolve titles already in the catalogue, rather than expose a search proxy.
-    entry = db.get(TrackMetadata, identity(artist, title))
-    if entry is None:
-        return {"status": "pending", "track": None}
-    selected = entry.selected or {}
-    if selected.get("provider") == "spotify" and safe_url(selected.get("url")):
-        return {"status": "found", "track": selected}
-    db.commit()
+    def stored():
+        entry = db.get(TrackMetadata, identity(artist, title))
+        if entry is None:
+            return {"status": "pending", "track": None}
+        selected = entry.selected or {}
+        db.commit()  # Release the connection before provider I/O.
+        if selected.get("provider") == "spotify" and safe_url(selected.get("url")):
+            return {"status": "found", "track": selected}
+        return None
+
+    known = await asyncio.to_thread(stored)
+    if known is not None:
+        return known
     from app.services.spotify import first_result
 
     return await first_result(artist, title)
@@ -378,8 +395,12 @@ async def search(key: str, payload: Search, db: Db):
     if payload.page != 1 and payload.provider not in {"musicbrainz", "lastfm"}:
         raise HTTPException(422, "Ce fournisseur ne propose pas de pagination.")
     result = {"page": payload.page, "has_more": False}
-    find(db, key)
-    db.commit()  # Release the connection before provider I/O.
+
+    def exists():
+        find(db, key)
+        db.commit()  # Release the connection before provider I/O.
+
+    await asyncio.to_thread(exists)
     try:
         async with httpx.AsyncClient(
             timeout=12, headers={"User-Agent": "RadioTracker/0.1"}
@@ -420,22 +441,26 @@ async def search(key: str, payload: Search, db: Db):
         raise HTTPException(502, "Fournisseur indisponible, réessayez plus tard.") from error
     except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError) as error:
         raise HTTPException(502, "Fournisseur indisponible, réessayez plus tard.") from error
-    entry = find(db, key)
-    db.refresh(entry)
-    if payload.provider in {"lrclib", "lyricsovh"}:
-        entry.lyrics_candidates = candidates
-    else:
-        entry.candidates = candidates
-    entry.revision += 1
-    # A human is reviewing this track; the worker must not overwrite the choice.
-    entry.manual = True
-    db.commit()
-    return {
-        **result,
-        "candidates": candidates,
-        "revision": entry.revision,
-        "candidate_completions": candidate_completions(entry),
-    }
+
+    def store():
+        entry = find(db, key)
+        db.refresh(entry)
+        if payload.provider in {"lrclib", "lyricsovh"}:
+            entry.lyrics_candidates = candidates
+        else:
+            entry.candidates = candidates
+        entry.revision += 1
+        # A human is reviewing this track; the worker must not overwrite the choice.
+        entry.manual = True
+        db.commit()
+        return {
+            **result,
+            "candidates": candidates,
+            "revision": entry.revision,
+            "candidate_completions": candidate_completions(entry),
+        }
+
+    return await asyncio.to_thread(store)
 
 
 @router.post("/{key}/correction", dependencies=[Depends(require_admin)])
@@ -584,27 +609,40 @@ async def candidate_artwork(key: str, payload: CandidateCompletion, db: Db):
 
     from app.services.providers import cover_art
 
-    entry = find(db, key)
-    db.refresh(entry)
-    if entry.revision != payload.revision:
-        raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
-    candidates = deepcopy(entry.candidates)
-    candidate = next(
-        (c for c in candidates if f"{c['provider']}:{c['provider_id']}" == payload.candidate_id),
-        None,
-    )
-    if (
-        not candidate
-        or candidate.get("provider") != "musicbrainz"
-        or not candidate.get("release_id")
-    ):
-        raise HTTPException(422, "Aucune édition MusicBrainz exploitable pour cette proposition.")
-    if candidate.get("cover_url") or candidate.get("cover_status") == "not_found":
-        return {
-            **candidate_response(entry),
-            "artwork_status": candidate.get("cover_status", "matched"),
-        }
-    db.commit()
+    def proposal():
+        entry = find(db, key)
+        db.refresh(entry)
+        if entry.revision != payload.revision:
+            raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
+        candidates = deepcopy(entry.candidates)
+        candidate = next(
+            (
+                c
+                for c in candidates
+                if f"{c['provider']}:{c['provider_id']}" == payload.candidate_id
+            ),
+            None,
+        )
+        if (
+            not candidate
+            or candidate.get("provider") != "musicbrainz"
+            or not candidate.get("release_id")
+        ):
+            raise HTTPException(
+                422, "Aucune édition MusicBrainz exploitable pour cette proposition."
+            )
+        if candidate.get("cover_url") or candidate.get("cover_status") == "not_found":
+            return None, {
+                **candidate_response(entry),
+                "artwork_status": candidate.get("cover_status", "matched"),
+            }
+        db.commit()
+        return (candidates, candidate), None
+
+    found, known = await asyncio.to_thread(proposal)
+    if known is not None:
+        return known
+    candidates, candidate = found
     references = candidate.get("releases") or [
         {
             "id": candidate["release_id"],
@@ -627,8 +665,12 @@ async def candidate_artwork(key: str, payload: CandidateCompletion, db: Db):
                 break
     candidate["cover_status"] = result["status"]
     candidate["cover_url"] = result["cover_url"]
-    entry = save_candidate_update(db, key, payload.revision, {"candidates": candidates})
-    return {**candidate_response(entry), "artwork_status": result["status"]}
+
+    def store():
+        entry = save_candidate_update(db, key, payload.revision, {"candidates": candidates})
+        return {**candidate_response(entry), "artwork_status": result["status"]}
+
+    return await asyncio.to_thread(store)
 
 
 @router.post("/{key}/candidate-lyrics", dependencies=[Depends(require_admin)])
@@ -637,25 +679,39 @@ async def candidate_lyrics(key: str, payload: CandidateCompletion, db: Db):
 
     from app.services.providers import load_lyrics
 
-    entry = find(db, key)
-    db.refresh(entry)
-    if entry.revision != payload.revision:
-        raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
-    candidates = deepcopy(entry.lyrics_candidates)
-    candidate = next((c for c in candidates if c["id"] == payload.candidate_id), None)
-    if not candidate or candidate.get("provider") != "lyricsovh":
-        raise HTTPException(422, "Suggestion lyrics.ovh introuvable.")
-    if candidate.get("plain") or candidate.get("lyrics_status") == "not_found":
-        return {
-            **candidate_response(entry, lyrics=True),
-            "lyrics_status": candidate.get("lyrics_status", "matched"),
-        }
-    db.commit()
+    def proposal():
+        entry = find(db, key)
+        db.refresh(entry)
+        if entry.revision != payload.revision:
+            raise HTTPException(409, "Les propositions ont changé. Rouvrez la fiche.")
+        candidates = deepcopy(entry.lyrics_candidates)
+        candidate = next((c for c in candidates if c["id"] == payload.candidate_id), None)
+        if not candidate or candidate.get("provider") != "lyricsovh":
+            raise HTTPException(422, "Suggestion lyrics.ovh introuvable.")
+        if candidate.get("plain") or candidate.get("lyrics_status") == "not_found":
+            return None, {
+                **candidate_response(entry, lyrics=True),
+                "lyrics_status": candidate.get("lyrics_status", "matched"),
+            }
+        db.commit()
+        return (candidates, candidate), None
+
+    found, known = await asyncio.to_thread(proposal)
+    if known is not None:
+        return known
+    candidates, candidate = found
     async with httpx.AsyncClient(timeout=12) as client:
         completed = await load_lyrics(client, candidate)
     candidates = [completed if c["id"] == payload.candidate_id else c for c in candidates]
-    entry = save_candidate_update(db, key, payload.revision, {"lyrics_candidates": candidates})
-    return {**candidate_response(entry, lyrics=True), "lyrics_status": completed["lyrics_status"]}
+
+    def store():
+        entry = save_candidate_update(db, key, payload.revision, {"lyrics_candidates": candidates})
+        return {
+            **candidate_response(entry, lyrics=True),
+            "lyrics_status": completed["lyrics_status"],
+        }
+
+    return await asyncio.to_thread(store)
 
 
 @router.post("/{key}/complete", dependencies=[Depends(require_admin)])
@@ -666,37 +722,46 @@ async def complete_metadata(key: str, db: Db):
     from app.services.catalog_completion import complete_missing
     from app.services.explorer import invalidate_explorer
 
-    entry = find(db, key)
-    if not entry.selected:
-        raise HTTPException(409, "Validez un enregistrement avant de compléter ses informations.")
-    selected, revision = deepcopy(entry.selected), entry.revision
-    db.commit()
+    def chosen():
+        entry = find(db, key)
+        if not entry.selected:
+            raise HTTPException(
+                409, "Validez un enregistrement avant de compléter ses informations."
+            )
+        db.commit()
+        return deepcopy(entry.selected), entry.revision
+
+    selected, revision = await asyncio.to_thread(chosen)
     async with httpx.AsyncClient(timeout=12, headers={"User-Agent": "RadioTracker/0.1"}) as client:
         completed, attempt = await complete_missing(client, selected)
-    entry = find(db, key)
-    db.refresh(entry)
-    if entry.revision != revision:
-        raise HTTPException(409, "La fiche a changé pendant la recherche. Rouvrez-la.")
-    attempts = {**entry.attempts, "complement": attempt}
-    changed = db.execute(
-        update(TrackMetadata)
-        .where(TrackMetadata.id == key, TrackMetadata.revision == revision)
-        .values(
-            selected=completed,
-            attempts=attempts,
-            revision=revision + 1,
-            primary_genre=(completed.get("genres") or [None])[0],
+
+    def store():
+        entry = find(db, key)
+        db.refresh(entry)
+        if entry.revision != revision:
+            raise HTTPException(409, "La fiche a changé pendant la recherche. Rouvrez-la.")
+        attempts = {**entry.attempts, "complement": attempt}
+        changed = db.execute(
+            update(TrackMetadata)
+            .where(TrackMetadata.id == key, TrackMetadata.revision == revision)
+            .values(
+                selected=completed,
+                attempts=attempts,
+                revision=revision + 1,
+                primary_genre=(completed.get("genres") or [None])[0],
+            )
+            .execution_options(synchronize_session=False)
         )
-        .execution_options(synchronize_session=False)
-    )
-    if changed.rowcount != 1:
-        db.rollback()
-        raise HTTPException(409, "La fiche a changé pendant la recherche. Rouvrez-la.")
-    db.commit()
-    db.refresh(entry)
-    invalidate_metrics()
-    invalidate_explorer()
-    return {**public_metadata(entry), "completion": attempt}
+        if changed.rowcount != 1:
+            db.rollback()
+            raise HTTPException(409, "La fiche a changé pendant la recherche. Rouvrez-la.")
+        db.commit()
+        db.refresh(entry)
+        invalidate_metrics()
+        invalidate_explorer()
+        return {**public_metadata(entry), "completion": attempt}
+
+    return await asyncio.to_thread(store)
 
 
 _preview_cache = OrderedDict()
@@ -704,8 +769,6 @@ _preview_cache = OrderedDict()
 
 @router.get("/{key}/preview")
 async def preview(key: str, request: Request, db: Db):
-    import asyncio
-
     def selected_version():
         entry = find(db, key)
         video_visible(request, db, entry.artist, entry.title)
@@ -724,18 +787,22 @@ async def preview(key: str, request: Request, db: Db):
 
 @router.get("/{key}/candidates/{candidate_id}/preview", dependencies=[Depends(require_admin)])
 async def candidate_preview(key: str, candidate_id: str, db: Db):
-    entry = find(db, key)
-    candidate = next(
-        (
-            dict(c)
-            for c in entry.candidates
-            if f"{c['provider']}:{c['provider_id']}" == candidate_id
-        ),
-        None,
-    )
-    if candidate is None:
-        raise HTTPException(404, "Morceau absent des propositions recherchées.")
-    db.commit()  # Do not hold a database connection while refreshing the URL.
+    def proposal():
+        entry = find(db, key)
+        candidate = next(
+            (
+                dict(c)
+                for c in entry.candidates
+                if f"{c['provider']}:{c['provider_id']}" == candidate_id
+            ),
+            None,
+        )
+        if candidate is None:
+            raise HTTPException(404, "Morceau absent des propositions recherchées.")
+        db.commit()  # Do not hold a database connection while refreshing the URL.
+        return candidate
+
+    candidate = await asyncio.to_thread(proposal)
     return await recording_preview(candidate)
 
 

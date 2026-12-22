@@ -109,6 +109,7 @@ def test_security_headers_on_pages_api_and_assets(client, hostile):
         headers = client.get(path).headers
         policy = headers["content-security-policy"]
         assert "default-src 'self'" in policy and "frame-ancestors 'none'" in policy
+        assert "form-action 'self'" in policy and "base-uri 'self'" in policy
         scripts = policy.split("script-src")[1]
         assert "object-src 'none'" in policy and "unsafe-inline" not in scripts
         assert headers["x-content-type-options"] == "nosniff"

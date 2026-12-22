@@ -50,8 +50,13 @@ def state(db, revision):
     return "ready" if recent else "waiting"
 
 
+# The first round after a restart competes with every other start-up task: it took more
+# than 42 s in production (2026-12-21). A worker that never collects still fails.
+WAIT_SECONDS = 300
+
+
 def main():
-    deadline = time.monotonic() + settings.request_timeout_seconds + 30
+    deadline = time.monotonic() + settings.request_timeout_seconds + WAIT_SECONDS
     while True:
         with SessionLocal() as db:
             result = state(db, os.getenv("APP_REVISION", "development"))

@@ -103,13 +103,26 @@ if [[ -s "$release/youtube.key" ]]; then
   compose exec -T api python - <<'PY'
 import asyncio
 import sys
+import time
 from fastapi import HTTPException
+from sqlalchemy.exc import OperationalError
 from app.database import SessionLocal
 from app.services.youtube import discover
 
+def search():
+    # Workers catch up right after a restart: SQLite's write lock can stay busy longer
+    # than one 5 s wait on this small server. Only that error is retried, 2 min at most.
+    for attempt in range(6):
+        try:
+            with SessionLocal() as db:
+                return asyncio.run(discover("Michael Jackson", "Billie Jean", db))
+        except OperationalError:
+            if attempt == 5:
+                raise
+            time.sleep(20)
+
 try:
-    with SessionLocal() as db:
-        result = asyncio.run(discover("Michael Jackson", "Billie Jean", db))
+    result = search()
     if not result["candidates"]:
         raise ValueError("No matching embeddable video")
     print("YouTube production search verified:", result["status"])

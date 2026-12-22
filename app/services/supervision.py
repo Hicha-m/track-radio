@@ -1,17 +1,31 @@
 """Persistent bounded operational state; never store upstream payloads or exceptions."""
 
+import logging
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.models import WorkerEvent, WorkerState
 
+logger = logging.getLogger(__name__)
 CODES = {"started", "completed", "error", "waiting", "metadata", "enrichment", "youtube"}
 
 
 def report(factory, name, code, *, total=None, completed=None, failed=None):
+    """Record a worker's progress, best effort.
+
+    Error handlers call this right after a database failure: raising again there
+    ended the whole worker process, collection included, on one busy lock."""
     if code not in CODES or name not in {"collector", "enrichment", "youtube", "discovery"}:
         raise ValueError("Unknown operational event")
+    try:
+        _record(factory, name, code, total, completed, failed)
+    except SQLAlchemyError as error:
+        logger.warning("État du worker %s non enregistré (%s)", name, type(error).__name__)
+
+
+def _record(factory, name, code, total, completed, failed):
     now = datetime.now(UTC)
     with factory() as db:
         state = db.get(WorkerState, name)
