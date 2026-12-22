@@ -204,6 +204,12 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                 panel.locator(".hidden-track").filter(has_text="Personal").get_by_role(
                     "button", name="Réafficher pour tous"
                 ).click()
+                # Without this, the other browser can check before the server has restored.
+                expect(
+                    panel.locator(".hidden-track")
+                    .filter(has_text="Personal")
+                    .get_by_role("button", name="Réafficher pour tous")
+                ).to_have_count(0)
                 fresh.evaluate("window.dispatchEvent(new Event('focus'))")
                 expect(fresh.locator(genre_status)).to_contain_text("9 passages")
                 expect(admin.locator(genre_status)).to_contain_text("5 passages")
