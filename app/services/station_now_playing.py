@@ -10,8 +10,14 @@ from sqlalchemy import and_, select, true
 from app.config import settings
 from app.models import GlobalExclusion, Play, Station, TrackMetadata
 from app.services.catalog import safe_url
-from app.services.exclusions import ExclusionFilters, exclusion_conditions, normalized_pair
+from app.services.exclusions import (
+    ExclusionFilters,
+    exclusion_conditions,
+    normalized_pair,
+    personal_pairs,
+)
 from app.services.track_identity import identity
+from app.visitor_cache import SharedValues
 
 
 class StationNowFilters(ExclusionFilters):
@@ -22,7 +28,30 @@ def utc(value):
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+_shared = SharedValues(seconds=2, kept=64)
+
+
+def shared_now_playing(db, exclusions="", station_id=None):
+    """The answer common to every visitor, unless one of its titles is hidden by this one.
+
+    Personal exclusions only matter when they concern a title examined here: the latest of
+    a station, or the one shown instead of a title hidden for everyone."""
+    common = _shared.get((db.get_bind(), station_id))
+    if common is None:
+        common = observe(db, station_id=station_id)
+        _shared.put((db.get_bind(), station_id), common)
+    result, seen = common
+    if seen.isdisjoint(personal_pairs(exclusions)):
+        return result
+    return now_playing(db, exclusions, station_id=station_id)
+
+
 def now_playing(db, exclusions="", now=None, station_id=None):
+    return observe(db, exclusions, now, station_id)[0]
+
+
+def observe(db, exclusions="", now=None, station_id=None):
+    """(answer, normalized titles examined to build it)."""
     now = utc(now or datetime.now(UTC))
     fresh_seconds = max(
         180,
@@ -213,4 +242,9 @@ def now_playing(db, exclusions="", now=None, station_id=None):
             },
         )
         items.append(item)
-    return {"checked_at": now, "fresh_for_seconds": fresh_seconds, "items": items}
+    seen = {normalized_pair(row.artist, row.title) for row in rows.values()}
+    for station in stations:
+        state = station.collection_state if isinstance(station.collection_state, dict) else {}
+        if state.get("title"):
+            seen.add(normalized_pair(state.get("artist"), state["title"]))
+    return {"checked_at": now, "fresh_for_seconds": fresh_seconds, "items": items}, seen

@@ -16,6 +16,15 @@ NAMES = st.one_of(
     st.text(max_size=40),
     st.text(alphabet="aAéÉèçÇœŒßẞ'’ \t\u00a0-–·.", max_size=20),
 )
+
+
+def folds_once(value):
+    """Known limit: decorative letters (𝕊) unfold to a capital. Folding them again would
+    change identities already stored, hence split the history of such titles."""
+    folded = [(c, unicodedata.normalize("NFKC", c)) for c in value]
+    return all(new.islower() or not new.isupper() or new == c for c, new in folded)
+
+
 TITLES = NAMES.filter(lambda value: value.strip())
 
 
@@ -42,16 +51,7 @@ def test_a_normalized_spelling_has_the_same_blacklist_key_and_identity(artist, t
 
 @given(st.text(max_size=100))
 def test_normalization_is_idempotent(value):
-    # Known limit: decorative letters (𝕊) unfold to a capital. Folding them again would
-    # change identities already stored, hence split the history of such titles.
-    assume(
-        all(
-            unicodedata.normalize("NFKC", c).islower()
-            or not unicodedata.normalize("NFKC", c).isupper()
-            or unicodedata.normalize("NFKC", c) == c
-            for c in value
-        )
-    )
+    assume(folds_once(value))
     once = normalize_search(value)
     assert normalize_search(once) == once
 
@@ -76,5 +76,6 @@ def test_visitor_exclusions_are_validated_and_canonical(value):
     if not canonical:
         return
     entries = json.loads(canonical)
+    assume(all(folds_once(t["title"] + (t.get("artist") or "")) for t in json.loads(value)))
     assert 1 <= len(entries) <= 50
     assert canonical_exclusions(canonical) == canonical

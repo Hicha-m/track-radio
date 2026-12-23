@@ -34,6 +34,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -191,11 +192,14 @@ def breaking_point(steps):
     return capacity, None
 
 
-async def crowd(base, stations, artwork, visitors, seconds, rng, searchers=0):
+async def any_crowd(base, stations, artwork, visitors, seconds, rng, searchers=0, varied=False):
     recorder = Recorder()
     deadline = time.monotonic() + seconds
     await asyncio.gather(
-        *(visitor(recorder, base, stations, artwork, deadline, rng) for _ in range(visitors)),
+        *(
+            visitor(recorder, base, stations, artwork, deadline, rng, varied)
+            for _ in range(visitors)
+        ),
         *(searcher(recorder, base, deadline, rng) for _ in range(searchers)),
     )
     return recorder
@@ -203,6 +207,7 @@ async def crowd(base, stations, artwork, visitors, seconds, rng, searchers=0):
 
 async def campaign(args, base, stations, processes):
     rng = random.Random(args.seed)
+    crowd = partial(any_crowd, varied=args.varied)
     stop = asyncio.Event()
     sampler = Sampler(processes)
     sampling = asyncio.create_task(sampler.run(stop))
@@ -366,6 +371,9 @@ def main(argv=None):
     parser.add_argument("--preparer-prefix", default="", help="Command prefix: resource limits")
     parser.add_argument("--no-preparer", dest="preparer", action="store_false")
     parser.add_argument("--no-artwork", dest="artwork", action="store_false")
+    parser.add_argument(
+        "--varied", action="store_true", help="Own period, stations and hidden titles per visit"
+    )
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)

@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from threading import Lock
 from uuid import uuid4
 
-from sqlalchemy import case, delete, func, insert, literal, select, true, update
+from sqlalchemy import and_, case, delete, func, insert, literal, select, true, update
 
 from app.models import (
     GlobalExclusion,
@@ -31,8 +31,10 @@ from app.services.exclusions import (
     global_revision,
     normalized_pair,
     personal_conditions,
+    personal_pairs,
 )
 from app.services.track_identity import identity
+from app.services.turns import OneAtATime
 
 PERIODS = {"1": 1, "7": 7, "30": 30, "all": None}
 # Seconds between publications. Applying changes costs a few index lookups for any
@@ -710,6 +712,12 @@ def _ranked(db, period, limit, exclusions, station_id, station_ids, blacklist):
     sqlite = db.get_bind().dialect.name == "sqlite"
     artist, title = func.min(model.artist).label("artist"), func.min(model.title).label("title")
     total = func.sum(model.plays).label("plays")
+    # Whether the title has one spelling only: then hiding it is all or nothing.
+    uniform = and_(
+        func.min(model.title) == func.max(model.title),
+        func.coalesce(func.min(model.artist) == func.max(model.artist), true()),
+        func.count(model.artist).in_((0, func.count())),
+    ).label("uniform")
     # The blacklist was applied while preparing. Only when it changed since then is it
     # checked again here (one Python function per prepared row), until the preparer,
     # woken by that change, publishes views prepared under the new blacklist.
@@ -719,7 +727,7 @@ def _ranked(db, period, limit, exclusions, station_id, station_ids, blacklist):
         else personal_conditions(exclusions, sqlite, artist=model.artist, title=model.title)
     )
     grouped = (
-        select(artist, title, total)
+        select(artist, title, total, uniform)
         .join(
             RankingState,
             (model.period == RankingState.period) & (model.generation == RankingState.generation),
@@ -751,6 +759,7 @@ def _ranked(db, period, limit, exclusions, station_id, station_ids, blacklist):
             grouped.c.artist,
             grouped.c.title,
             grouped.c.plays,
+            grouped.c.uniform,
         )
         .select_from(RankingState)
         .outerjoin(grouped, true())
@@ -782,24 +791,89 @@ def _keep(request, cached):
             _results.popitem(last=False)
 
 
-def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=None):
-    revision = global_revision(db)
-    state = _state_key(db, period, revision)
-    if state is None:
+# Titles ranked beyond the requested ones, to replace those a visitor hides.
+SPARE = 120
+
+
+def _personal(db, period, limit, exclusions, station_id, station_ids, state):
+    """A visitor's ranking from the one common to a selection of stations, read once.
+
+    None when it cannot be exact: a title hidden under some of its spellings only, or
+    too many titles hidden."""
+    request = (db.get_bind(), period, TOP_KEPT + SPARE, "common", station_id, tuple(station_ids))
+    common = _cached(request, state)
+    if common is None:
+        with _turn:
+            common = _cached(request, state)
+            if common is None:
+                common = _common(db, request, state)
+        if common is None:
+            return None
+    hidden = personal_pairs(exclusions)
+    loose = {_loose(pair) for pair in hidden}
+    items = []
+    for artist, title, plays, uniform, pair, spelling in common[1]:
+        if not uniform and spelling in loose:
+            return None
+        if pair not in hidden:
+            items.append((artist, title, plays))
+            if len(items) == limit:
+                return tuple(items)
+    return tuple(items) if len(common[1]) < TOP_KEPT + SPARE else None
+
+
+def _common(db, request, state):
+    """The first titles for everyone, with what hiding one of them requires."""
+    _bind, period, limit, _common, station_id, station_ids = request
+    rows = _ranked(db, period, limit, "", station_id, station_ids, False)
+    if not rows or (*rows[0][:3], state[3]) != state or global_revision(db) != state[3]:
         return None
-    request = (db.get_bind(), period, limit, exclusions, station_id, tuple(station_ids))
+    rows = [r for r in rows if r.plays is not None]
+    pairs = [normalized_pair(r.artist, r.title) for r in rows]
+    items = tuple(
+        (r.artist, r.title, r.plays, bool(r.uniform), pair, _loose(pair))
+        for r, pair in zip(rows, pairs, strict=True)
+    )
+    _keep(request, (state, items))
+    return state, items
+
+
+def _loose(pair):
+    # The spellings of one identity (track_identity) differ by apostrophes and spaces.
+    return tuple(" ".join(value.replace("’", "'").split()) for value in pair)
+
+
+# The views of the home page are stored when published and never wait here.
+_turn = OneAtATime()
+
+
+def _cached(request, state):
     with _results_lock:
         cached = _results.get(request)
-        if cached and cached[0] == state:
-            _results.move_to_end(request)
-    if (not cached or cached[0] != state) and state[2] == revision:
-        plain = not (exclusions or station_id or station_ids) and limit <= TOP_KEPT
-        top = _stored_top(db, period, state) if plain else None
-        if top is not None and global_revision(db) == revision:
-            cached = (state, tuple(tuple(item) for item in top[:limit]))
-            _keep(request, cached)
-    if not cached or cached[0] != state:
-        blacklist = state[2] != revision
+        if cached is None or cached[0] != state:
+            return None
+        _results.move_to_end(request)
+        return cached
+
+
+def _compute(db, request, state):
+    """(state, items) of a view not in memory; None before the first publication."""
+    _bind, period, limit, exclusions, station_id, station_ids = request
+    revision = state[3]
+    if state[2] == revision:
+        if exclusions or station_id or station_ids:
+            items = _personal(db, period, limit, exclusions, station_id, station_ids, state)
+            if items is not None:
+                return state, items
+        elif limit <= TOP_KEPT:
+            top = _stored_top(db, period, state)
+            if top is not None and global_revision(db) == revision:
+                return state, tuple(tuple(item) for item in top[:limit])
+    blacklist = state[2] != revision
+    with _turn:
+        # Another visitor may have computed it while this one waited.
+        if cached := _cached(request, state):
+            return cached
         rows = _ranked(db, period, limit, exclusions, station_id, station_ids, blacklist)
         if not rows:
             return None
@@ -811,9 +885,21 @@ def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=
             if not rows:
                 return None
             first, revision = rows[0], current
-        items = tuple((r.artist, r.title, r.plays) for r in rows if r.plays is not None)
-        state = (first.generation, first.calculated_at, first.exclusion_revision, revision)
-        cached = (state, items)
+    items = tuple((r.artist, r.title, r.plays) for r in rows if r.plays is not None)
+    return (first.generation, first.calculated_at, first.exclusion_revision, revision), items
+
+
+def read(db, period, limit, exclusions="", station_id=None, station_ids=(), now=None):
+    revision = global_revision(db)
+    state = _state_key(db, period, revision)
+    if state is None:
+        return None
+    request = (db.get_bind(), period, limit, exclusions, station_id, tuple(station_ids))
+    cached = _cached(request, state)
+    if cached is None:
+        cached = _compute(db, request, state)
+        if cached is None:
+            return None
         _keep(request, cached)
     (_generation, calculated_at, prepared_under, current), items = cached
     cutoff = calculated_at.replace(tzinfo=UTC)

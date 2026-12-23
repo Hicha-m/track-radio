@@ -19,6 +19,7 @@ from app.models import Play, TrackMetadata, TrackTotal
 from app.services.exclusions import exclusion_conditions
 from app.services.search_text import normalize_search
 from app.services.track_identity import identity
+from app.visitor_cache import SharedValues
 
 logger = logging.getLogger(__name__)
 _provider_pauses = {}
@@ -227,11 +228,16 @@ def public_metadata(entry):
     }
 
 
-def attach_metadata(db, items):
+_public = SharedValues(seconds=5, kept=2048)
+
+
+def attach_metadata(db, items, shared=False):
+    """Items with their public catalogue entry; `shared` accepts one a few seconds old."""
     keys = {identity(t.get("artist"), t["title"]) for t in items}
-    entries = {
-        e.id: e
-        for e in db.scalars(
+    found = {key: value for key in keys if (value := _public.get(key))} if shared else {}
+    keys -= found.keys()
+    entries = (
+        db.scalars(
             select(TrackMetadata)
             .options(
                 load_only(
@@ -246,13 +252,17 @@ def attach_metadata(db, items):
             )
             .where(TrackMetadata.id.in_(keys))
         )
-    }
+        if keys
+        else ()
+    )
+    for entry in entries:
+        found[entry.id] = public_metadata(entry)
+        if shared:
+            _public.put(entry.id, found[entry.id])
     return [
         {
             **t,
-            "metadata": public_metadata(entries[key])
-            if key in entries
-            else {"track_id": key, "status": "pending", "manual": False},
+            "metadata": found.get(key) or {"track_id": key, "status": "pending", "manual": False},
         }
         for t in items
         for key in [identity(t.get("artist"), t["title"])]
