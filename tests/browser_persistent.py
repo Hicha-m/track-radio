@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import wave
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -51,7 +51,9 @@ with tempfile.TemporaryDirectory(prefix="radio-persistent-") as directory:
                     title=f"Song {i}",
                     source="icy",
                     raw_metadata="test-only",
-                    detected_at=datetime.now(UTC),
+                    # Rankings stop at the start of the current second: a play dated
+                    # now would be missing from the first one, embedded in the page.
+                    detected_at=datetime.now(UTC) - timedelta(minutes=1),
                     last_seen_at=datetime.now(UTC),
                 )
             )
