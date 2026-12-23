@@ -18,15 +18,19 @@ Le score sur 100 est une règle explicable, **pas une probabilité de justesse**
 
 | Élément vérifié | Points |
 | --- | ---: |
-| Artiste identique après normalisation de casse, accents et ponctuation | 45 |
-| Titre identique après la même normalisation | 45 |
+| Artiste identique après normalisation de casse, accents, ponctuation et « The » initial | 45 |
+| Titre identique après la même normalisation, sans la mention « Remastered » | 45 |
 | Fournisseur connu, identifiant, album, lien et image HTTPS présents | 10 |
 
-Seuil retenu : **100/100**. Les mentions live, remix et invités sont conservées. Si plusieurs correspondances au seuil proposent des images différentes, aucune n’est choisie. Si elles désignent la même image, celle-ci peut décorer le titre sans sélectionner arbitrairement un enregistrement. Le score et un lien vers sa source sont affichés dans la fiche.
+Seuil retenu : **100/100**. Les mentions live, remix et invités sont conservées. Si plusieurs albums contiennent le bon titre, la première image Deezer est retenue, puis celle d’iTunes, puis celle de Spotify (choix de l’utilisateur, 23/12/2026). Cette image décore le titre sans sélectionner arbitrairement un enregistrement. Les vignettes Apple de 100 pixels, y compris celles déjà enregistrées, sont demandées en 1000 pixels à la même adresse. Le score et un lien vers sa source sont affichés dans la fiche.
 
 Une pochette validée conserve la priorité. Une pochette transmise par la radio pendant la recherche ne peut pas être écrasée par le résultat tardif. Les anciennes entrées automatiques dépourvues d’image sont mises en attente lors des passages existants de la collecte, du classement prioritaire ou du rattrapage, puis traitées par lots de deux. Cela évite un nouveau balayage périodique du JSON du catalogue. Les étapes de recherche d’enregistrement déjà terminées et enregistrées ne sont pas relancées. Les corrections manuelles et exclusions globales restent respectées. La fiche publique applique désormais ensemble les exclusions personnelles et globales, y compris avec une session administrateur ; les endpoints dédiés à l’inspection administrative restent disponibles. Les résultats négatifs/ambigus sont conservés ; les erreurs sont réessayées au plus tôt au cycle différé de 15 minutes. Les refus Spotify 401/403 mettent aussi les recherches partagées en attente 15 minutes (autres erreurs : au moins 60 secondes).
 
-Échantillon réel de cinq recherches :
+Les anciens refus « ambigus » sont réexaminés une fois, au passage suivant du titre, avec les résultats déjà enregistrés.
+
+Test réel du 23/12/2026 sur 31 titres sans pochette : 8 étaient refusés parce que présents sur plusieurs albums Deezer, 2 à cause de « The » ou « Remastered », les 21 autres n’avaient pas de correspondance exacte.
+
+Échantillon réel de cinq recherches, avant cette règle :
 
 | Recherche | Résultat prudent observé |
 | --- | --- |
@@ -36,7 +40,7 @@ Une pochette validée conserve la priorité. Une pochette transmise par la radio
 | Phil Collins — You Can't Hurry Love (Live) | Correspondance iTunes au seuil, album et lien cohérents avec la version live |
 | Artiste/titre synthétiques inexistants | Zéro candidat Deezer/iTunes ; repli Spotify en erreur, aucune image devinée |
 
-Le repli Spotify est vérifié par réponses simulées, y compris refus et indisponibilité ; **sa disponibilité réelle n’est pas établie par cet échantillon**. La stratégie privilégie l’absence d’image à une pochette douteuse. Les liens distants peuvent expirer ; le repli visuel existant demeure nécessaire.
+Le repli Spotify est vérifié par réponses simulées, y compris refus et indisponibilité ; **sa disponibilité réelle n’est pas établie par cet échantillon**. Sans artiste et titre identiques, la stratégie privilégie l’absence d’image à une pochette douteuse. Les liens distants peuvent expirer ; le repli visuel existant demeure nécessaire.
 
 ## Publicités : méthode de vérification
 

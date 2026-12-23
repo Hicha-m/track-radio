@@ -1,10 +1,11 @@
 """Optional station artwork: never changes recording identity or provider selection."""
 
+import re
 from time import monotonic
 
 import httpx
 
-from app.services.catalog import exact_match, folded, safe_url
+from app.services.catalog import cover_link, exact_match, folded, safe_url
 from app.services.collection_diagnostics import trace_context
 from app.services.skyrock import schedule_snapshot, shared_track, stream_key
 
@@ -12,13 +13,26 @@ radio_key = stream_key
 _spotify_retry_at = 0
 
 
+def artist_label(value):
+    return re.sub(r"^the (?=.)", "", folded(value or ""))
+
+
+def title_label(value):
+    """A remaster is the same recording; live, remix and edits stay distinct."""
+    year = r"(?:\d{4}\s+)?"
+    remaster = rf"{year}(?:digital\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{{4}})?"
+    return folded(
+        re.sub(rf"\s*(?:-\s*{remaster}|[(\[]{remaster}[)\]])\s*$", "", value or "", flags=re.I)
+    )
+
+
 def artwork_confidence(artist, title, candidate):
     """Evidence score, not a statistical probability; keep guests and versions."""
-    artist_match = bool(folded(artist or "")) and folded(artist) == folded(
-        candidate.get("artist") or ""
+    artist_match = bool(artist_label(artist)) and artist_label(artist) == artist_label(
+        candidate.get("artist")
     )
-    title_match = bool(folded(title or "")) and folded(title) == folded(
-        candidate.get("title") or ""
+    title_match = bool(title_label(title)) and title_label(title) == title_label(
+        candidate.get("title")
     )
     metadata = bool(
         candidate.get("provider_id")
@@ -31,22 +45,23 @@ def artwork_confidence(artist, title, candidate):
 
 
 def choose_artwork(artist, title, candidates):
+    """Several albums may hold the right track: keep Deezer's first one, then the others."""
     scored = [(artwork_confidence(artist, title, c), c) for c in candidates]
     matches = [c for score, c in scored if score == 100]
-    covers = {c["cover_url"] for c in matches}
-    if len(covers) != 1:
+    if not matches:
         return {
-            "status": "ambiguous" if matches else "not_found",
+            "status": "not_found",
             "score": max((score for score, _ in scored), default=0),
             "threshold": 100,
             "cover_url": None,
         }
-    candidate = matches[0]
+    candidate = min(matches, key=lambda c: ("deezer", "itunes", "spotify").index(c["provider"]))
     return {
         "status": "matched",
         "score": 100,
         "threshold": 100,
-        **{k: candidate.get(k) for k in ("provider", "provider_id", "album", "url", "cover_url")},
+        **{k: candidate.get(k) for k in ("provider", "provider_id", "album", "url")},
+        "cover_url": cover_link(candidate["cover_url"]),
     }
 
 
@@ -57,7 +72,7 @@ async def catalog_artwork(client, artist, title, candidates):
 
     global _spotify_retry_at
     result = choose_artwork(artist, title, candidates)
-    if result["status"] in {"matched", "ambiguous"}:
+    if result["status"] == "matched":
         return result
     if not (
         settings.spotify_client_id.get_secret_value()

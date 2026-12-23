@@ -42,7 +42,7 @@ def test_score_retains_versions_guests_and_artist_identity():
         assert artwork_confidence("Phil Collins", "You Can't Hurry Love", candidate(**change)) == 90
 
 
-def test_no_first_image_guess_when_albums_conflict():
+def test_first_deezer_cover_is_kept_when_albums_conflict():
     artist, title = "Phil Collins", "You Can't Hurry Love"
     wrong = candidate(artist="The Supremes")
     good = candidate()
@@ -52,7 +52,66 @@ def test_no_first_image_guess_when_albums_conflict():
     assert choose_artwork(artist, title, [])["status"] == "not_found"
     assert choose_artwork(artist, title, [good, candidate(provider_id="43")])["status"] == "matched"
     conflict = candidate(album="Compilation", cover_url="https://example.test/other.jpg")
-    assert choose_artwork(artist, title, [good, conflict])["status"] == "ambiguous"
+    assert choose_artwork(artist, title, [good, conflict])["cover_url"] == good["cover_url"]
+    deezer = [
+        candidate(provider="deezer", cover_url=f"https://example.test/deezer-{n}.jpg")
+        for n in (1, 2)
+    ]
+    chosen = choose_artwork(artist, title, [wrong, good, *deezer])
+    assert (chosen["provider"], chosen["cover_url"]) == ("deezer", deezer[0]["cover_url"])
+
+
+def test_leading_article_and_remaster_do_not_hide_the_same_recording():
+    band = candidate(artist="Steve Miller Band", title="Winter Time")
+    assert artwork_confidence("The Steve Miller Band", "Winter time", band) == 100
+    for title in ("Toxic - Remastered", "Toxic (2009 Remaster)", "Toxic [Remastered 2011]"):
+        assert artwork_confidence("Phil Collins", title, candidate(title="Toxic")) == 100
+    for title in ("Toxic - Live", "Toxic (Remix)", "Toxic (Radio edit)", "Remastered"):
+        assert artwork_confidence("Phil Collins", title, candidate(title="Toxic")) == 55
+    assert artwork_confidence("The", "Toxic", candidate(artist="", title="Toxic")) == 55
+
+
+def test_small_apple_covers_are_served_large_even_when_already_stored(db, client):
+    small = "https://is1-ssl.mzstatic.com/image/thumb/Music/a/b.jpg/100x100bb.jpg"
+    large = small.replace("100x100bb", "1000x1000bb")
+    assert catalog.cover_link(small) == large == catalog.cover_link(large)
+    assert catalog.cover_link("https://example.test/100x100bb.jpg").endswith("/100x100bb.jpg")
+    assert catalog.cover_link("http://is1-ssl.mzstatic.com/100x100bb.jpg") is None
+    entry = catalog.ensure_entry(db, "Phil Collins", "You Can't Hurry Love")
+    entry.temporary_cover_url = small
+    entry.attempts = {"artwork": {"status": "matched", "score": 100, "cover_url": small}}
+    db.commit()
+    params = {"artist": entry.artist, "title": entry.title}
+    data = client.get("/api/catalog", params=params).json()
+    assert data["cover_url"] == large and data["artwork"]["score"] == 100
+
+
+def test_titles_refused_as_ambiguous_get_their_cover_once(db, monkeypatch):
+    entry = catalog.ensure_entry(db, "Phil Collins", "You Can't Hurry Love")
+    rows = [candidate(), candidate(album="Hits", cover_url="https://example.test/other.jpg")]
+    entry.status, entry.automatic_done, entry.candidates = "ambiguous", True, rows
+    entry.attempts = {
+        "deezer": {"status": "ambiguous", "candidates": rows},
+        "itunes": {"status": "not_found", "candidates": []},
+        "artwork": {"status": "ambiguous", "cover_url": None},
+    }
+    db.commit()
+
+    @contextmanager
+    def sessions():
+        yield db
+
+    async def forbidden(*args):
+        raise AssertionError("Stored candidates are enough")
+
+    monkeypatch.setattr(catalog, "search_provider", forbidden)
+    catalog.ensure_entry(db, entry.artist, entry.title)
+    db.commit()
+    asyncio.run(catalog.enrichment_round(None, sessions))
+    db.refresh(entry)
+    assert entry.temporary_cover_url == rows[0]["cover_url"] and entry.selected is None
+    catalog.ensure_entry(db, entry.artist, entry.title)
+    assert entry.automatic_done
 
 
 def test_spotify_optional_fallback_errors_and_no_request_when_local_evidence(monkeypatch):

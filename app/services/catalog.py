@@ -73,6 +73,14 @@ def safe_url(value):
     return None
 
 
+def cover_link(value):
+    """Apple lists 100 px thumbnails; the same address also serves 1000 px."""
+    url = safe_url(value)
+    if url and urlsplit(url).hostname.endswith(".mzstatic.com"):
+        return re.sub(r"/100x100bb(?=\.\w+$)", "/1000x1000bb", url)
+    return url
+
+
 async def fetch_json(client, url, params=None, **options):
     host = urlsplit(url).hostname
     if _provider_pauses.get(host, 0) > monotonic():
@@ -144,7 +152,7 @@ async def search_provider(client, provider, artist, title):
                 "duration": round(t["trackTimeMillis"] / 1000)
                 if t.get("trackTimeMillis")
                 else None,
-                "cover_url": safe_url(t.get("artworkUrl100")),
+                "cover_url": cover_link(t.get("artworkUrl100")),
                 "preview_url": safe_url(t.get("previewUrl")),
                 "url": safe_url(t.get("trackViewUrl")),
                 "isrc": None,
@@ -198,9 +206,10 @@ def ensure_entry(db, artist, title):
         and not entry.manual
         and not safe_url((entry.selected or {}).get("cover_url"))
         and not safe_url(entry.temporary_cover_url)
-        and "artwork" not in (entry.attempts or {})
+        and (entry.attempts or {}).get("artwork", {}).get("status") in {None, "ambiguous"}
     ):
-        # Existing collector/backfill/ranking visits queue legacy artwork once;
+        # Existing collector/backfill/ranking visits queue legacy artwork once
+        # ("ambiguous" is no longer produced: several albums now yield one cover);
         # never add a repeating JSON scan of the entire catalogue.
         entry.automatic_done = False
     return entry
@@ -215,7 +224,7 @@ def public_metadata(entry):
         "lyrics_status": entry.lyrics_status,
         "primary_genre": entry.primary_genre,
         **selected,
-        "cover_url": safe_url(selected.get("cover_url")) or safe_url(entry.temporary_cover_url),
+        "cover_url": cover_link(selected.get("cover_url")) or cover_link(entry.temporary_cover_url),
         # An incomplete stored selection must never break a whole ranking or page.
         "recording_id": (
             f"isrc:{selected['isrc']}"
@@ -489,7 +498,7 @@ async def enrich_progress(client, snapshot):
     ):
         from app.services.temporary_artwork import catalog_artwork
 
-        if attempts.get("artwork", {}).get("status") not in {"matched", "ambiguous", "not_found"}:
+        if attempts.get("artwork", {}).get("status") not in {"matched", "not_found"}:
             attempts["artwork"] = await catalog_artwork(
                 client, result["artist"], result["title"], result["candidates"]
             )
