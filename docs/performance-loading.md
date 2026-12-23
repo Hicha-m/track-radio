@@ -615,3 +615,23 @@ faible (≈ 1/8 de cœur) : à mesurer après déploiement.
 ```bash
 python scripts/perf/profiles.py copie.db --profile load --visitors 100 [--varied]
 ```
+
+### Parcours réaliste à la vitesse de la production
+
+`--journey` (`scripts/perf/journey.py`) simule des visites de deux minutes : accueil,
+lecture, clics (radios, période ou recherche), ouverture d’un morceau, page laissée
+ouverte et rafraîchie toutes les 30 s. Le 23 décembre 2026, un même calcul prenait
+≈ 33 fois plus de temps sur micro1 que sur le mini PC : l’API y est donc limitée ici à
+3 % d’un cœur. Base de 40 jours (≈ 374 000 passages), 100 visiteurs, 15 ms de réseau.
+
+| API limitée à | Version | Erreurs | Accueil p50 / p95 | Titre ouvert p50 | Recherche p50 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 3 % | avant | 12,5 % | 89 / 139 s | 3,8 s | 15 s |
+| 3 % | après | 2,8 % | 0,3 / 2,6 s | 2,9 s | 16 s |
+| 6 % | après | 2,0 % | 0,1 / 0,5 s | 0,2 s | 10 s |
+| 12 % | avant | 5,4 % | 0,4 / 7,2 s | 0,4 s | 5 s |
+| 12 % | après | 0,7 % | 0,05 / 0,2 s | 0,07 s | 8 s |
+| 25 % | après | 0,3 % | 0,05 / 0,2 s | 0,04 s | 7 s |
+
+Limites : la recherche relit tous les titres (0,3 à 0,4 s de CPU) et reste lente ;
+la mémoire de l’API en swap sur micro1 n’est pas reproduite.

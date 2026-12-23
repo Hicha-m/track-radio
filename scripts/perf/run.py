@@ -69,10 +69,13 @@ class Recorder:
     def __init__(self):
         self.samples, self.errors = {}, {}
 
-    async def get(self, client, base, path, accepted=(200, 307, 404)):
+    async def get(self, client, base, path, accepted=(200, 307, 404), body=None):
         started = time.perf_counter()
         try:
-            status = (await client.get(base + path, timeout=90)).status_code
+            response = await client.get(base + path, timeout=90)
+            status = response.status_code
+            if body is not None:
+                body["body"] = response.content
         except httpx.HTTPError as error:
             status = type(error).__name__
         elapsed = (time.perf_counter() - started) * 1000
