@@ -56,7 +56,7 @@ class SearchTool:
     process also stops the libraries' threads; the next `start` replaces it."""
 
     START_SECONDS = 240
-    SEARCH_SECONDS = 25
+    SEARCH_SECONDS = 60
 
     def __init__(self):
         self.process = None
@@ -290,7 +290,7 @@ class Lookup:
                 result["sources"][name] = "error"
                 continue
             try:
-                async with asyncio.timeout(35):
+                async with asyncio.timeout(75):
                     data = await (
                         self.youtube(artist, title)
                         if name == "youtube"

@@ -68,7 +68,7 @@ def claim(factory, strategy=None):
         )
         if not task:
             return None
-        lease = now + timedelta(minutes=3)
+        lease = now + timedelta(minutes=5)
         key = task.track_id
         result = db.execute(
             update(MediaDiscovery)
@@ -183,7 +183,7 @@ async def worker_round(factory, lookup):
         result = {"status": "ready"}
     else:
         try:
-            async with asyncio.timeout(120):
+            async with asyncio.timeout(200):
                 result = await lookup.find(
                     snapshot["artist"],
                     snapshot["title"],

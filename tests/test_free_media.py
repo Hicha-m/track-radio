@@ -318,18 +318,13 @@ def test_child_adapters_never_download_media_or_use_automatic_backends(monkeypat
 
     from app import media_search_tools as tools
 
-    calls = []
+    calls, built = [], []
 
     class Youtube:
         def __init__(self, options):
+            built.append(1)
             assert options["extract_flat"] and options["skip_download"]
             assert options["cachedir"] is False and options["playlistend"] == 3
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
 
         def extract_info(self, query, download):
             calls.append(query)
@@ -354,8 +349,14 @@ def test_child_adapters_never_download_media_or_use_automatic_backends(monkeypat
     import ddgs
 
     monkeypatch.setattr(ddgs, "DDGS", Search)
-    assert tools.youtube_rows("Artist Song")[0]["id"] == "aaaaaaaaaaa"
-    assert calls == ["ytsearch3:Artist Song"]
+    tools.youtube_tool.cache_clear()
+    try:
+        assert tools.youtube_rows("Artist Song")[0]["id"] == "aaaaaaaaaaa"
+        assert tools.youtube_rows("Other Song")[0]["id"] == "aaaaaaaaaaa"
+    finally:
+        tools.youtube_tool.cache_clear()
+    assert calls == ["ytsearch3:Artist Song", "ytsearch3:Other Song"]
+    assert built == [1]
     assert tools.web_rows("Artist Song") == [{"url": TRACK}]
 
 
