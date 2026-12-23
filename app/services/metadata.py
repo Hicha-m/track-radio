@@ -46,7 +46,15 @@ def parse_icy_block(block: bytes) -> str | None:
     return match.group(1).strip() if match and match.group(1).strip() else None
 
 
-async def fetch_icy(station: Station, client: httpx.AsyncClient) -> TrackMetadata | None:
+# Some streams open with a 30 s advert and no title. The provider repeats it at every
+# connection until it has been heard once, so it is read to its end within these bounds.
+STARTUP_AD_SECONDS = 40
+STARTUP_AD_BYTES = 1024 * 1024
+
+
+async def fetch_icy(
+    station: Station, client: httpx.AsyncClient, deadline: asyncio.Timeout | None = None
+) -> TrackMetadata | None:
     headers = {"Icy-MetaData": "1", "User-Agent": "RadioTracker/0.1"}
     async with client.stream("GET", station.stream_url, headers=headers) as response:
         observe_http(response)
@@ -59,36 +67,42 @@ async def fetch_icy(station: Station, client: httpx.AsyncClient) -> TrackMetadat
         if not 1 <= metaint <= settings.max_icy_metaint:
             raise ValueError("Intervalle ICY trop grand ou invalide.")
         data = bytearray()
-        needed = metaint + 1
+        received, limit, in_ad = 0, settings.max_response_bytes, False
         async for chunk in response.aiter_raw(chunk_size=4096):
-            if len(data) + len(chunk) > settings.max_response_bytes:
+            received += len(chunk)
+            if received > limit:
                 raise ValueError("Réponse ICY trop volumineuse.")
             data.extend(chunk)
-            if len(data) >= needed:
-                length = data[metaint] * 16
-                needed = metaint + 1 + length
-                if len(data) >= needed:
-                    raw = parse_icy_block(bytes(data[metaint + 1 : needed]))
-                    if not raw:
+            while len(data) > metaint and len(data) >= (end := metaint + 1 + data[metaint] * 16):
+                block = bytes(data[metaint + 1 : end])
+                del data[:end]
+                raw = parse_icy_block(block)
+                if raw:
+                    return icy_metadata(station, raw)
+                if not in_ad:
+                    if b"adw_ad='true'" not in block:
                         return None
-                    artist, title = split_title(raw)
-                    from app.services.skyrock import stream_key
-
-                    if stream_key(station.stream_url):
-                        uid = re.search(r"§(\d+)\s*$", raw)
-                        event_id = f"skyrock:{int(uid.group(1))}" if uid else None
-                        music = not (
-                            artist
-                            and artist.casefold() == "skyrock"
-                            and title.casefold() == "hit skyrock"
-                        )
-                        checked_metadata(artist, title, raw, "icy")
-                        return TrackMetadata(artist, title, raw, "icy", None, event_id, music)
-                    checked = checked_metadata(artist, title, raw, "icy")
-                    # Between songs, some streams send "<station> - <slogan>".
-                    slogan = artist and artist.casefold() == (station.name or "").casefold()
-                    return replace(checked, is_music=False) if slogan else checked
+                    in_ad, limit = True, max(limit, STARTUP_AD_BYTES)
+                    if deadline is not None:
+                        deadline.reschedule(asyncio.get_running_loop().time() + STARTUP_AD_SECONDS)
     return None
+
+
+def icy_metadata(station: Station, raw: str) -> TrackMetadata:
+    from app.services.skyrock import stream_key
+
+    artist, title = split_title(raw)
+    checked = checked_metadata(artist, title, raw, "icy")
+    if stream_key(station.stream_url):
+        uid = re.search(r"§(\d+)\s*$", raw)
+        event_id = f"skyrock:{int(uid.group(1))}" if uid else None
+        music = not (
+            artist and artist.casefold() == "skyrock" and title.casefold() == "hit skyrock"
+        )
+        return replace(checked, source_event_id=event_id, is_music=music)
+    # Between songs, some streams send "<station> - <slogan>".
+    slogan = artist and artist.casefold() == (station.name or "").casefold()
+    return replace(checked, is_music=False) if slogan else checked
 
 
 def _json_path(payload: Any, path: str | None) -> Any:
@@ -248,9 +262,9 @@ async def fetch_metadata(
     if client is None:
         async with metadata_client() as owned_client:
             return await fetch_metadata(station, timeout, owned_client)
-    async with asyncio.timeout(timeout):
+    async with asyncio.timeout(timeout) as deadline:
         if station.source_type == "json":
             return await fetch_json(station, client)
         if station.source_type == "html":
             return await fetch_html(station, client)
-        return await fetch_icy(station, client)
+        return await fetch_icy(station, client, deadline)
