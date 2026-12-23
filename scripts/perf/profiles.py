@@ -41,6 +41,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from journey import journey  # noqa: E402
 from run import (  # noqa: E402
     PREPARE_ONCE,
     PREPARER,
@@ -156,7 +157,7 @@ def late_growth(values):
 
 
 def phase_summary(recorder):
-    requests = sum(len(v) for name, v in recorder.samples.items() if name != PAGE)
+    requests = sum(len(v) for name, v in recorder.samples.items() if not name.isupper())
     errors = sum(recorder.errors.values())
     page = recorder.summary().get(PAGE, {})
     return {
@@ -165,6 +166,7 @@ def phase_summary(recorder):
         "error_rate": round(errors / requests, 4) if requests else 1.0,
         "page_p95_ms": page.get("p95"),
         "page_p50_ms": page.get("p50"),
+        "routes": recorder.summary(),
         "top_errors": dict(sorted(recorder.errors.items(), key=lambda e: -e[1])[:4]),
         # Refusals the server chose (503 over its concurrency limit, 429 rate limit)
         # versus failures: 500s, timeouts, connections reset.
@@ -192,9 +194,16 @@ def breaking_point(steps):
     return capacity, None
 
 
-async def any_crowd(base, stations, artwork, visitors, seconds, rng, searchers=0, varied=False):
+async def any_crowd(
+    base, stations, artwork, visitors, seconds, rng, searchers=0, varied=False, network=None
+):
     recorder = Recorder()
     deadline = time.monotonic() + seconds
+    if network is not None:
+        await asyncio.gather(
+            *(journey(recorder, base, stations, deadline, rng, network) for _ in range(visitors))
+        )
+        return recorder
     await asyncio.gather(
         *(
             visitor(recorder, base, stations, artwork, deadline, rng, varied)
@@ -207,7 +216,7 @@ async def any_crowd(base, stations, artwork, visitors, seconds, rng, searchers=0
 
 async def campaign(args, base, stations, processes):
     rng = random.Random(args.seed)
-    crowd = partial(any_crowd, varied=args.varied)
+    crowd = partial(any_crowd, varied=args.varied, network=args.journey)
     stop = asyncio.Event()
     sampler = Sampler(processes)
     sampling = asyncio.create_task(sampler.run(stop))
@@ -220,6 +229,8 @@ async def campaign(args, base, stations, processes):
                 await crowd(base, stations, args.artwork, args.visitors, args.seconds, rng, 2)
             )
             phases["load"] = phase
+            if args.journey is not None:
+                phases["actions"] = {k: v for k, v in phase["routes"].items() if k.isupper()}
             verdicts.append(("load within limits", within(phase, args)))
         elif args.profile == "stress":
             steps = []
@@ -373,6 +384,12 @@ def main(argv=None):
     parser.add_argument("--no-artwork", dest="artwork", action="store_false")
     parser.add_argument(
         "--varied", action="store_true", help="Own period, stations and hidden titles per visit"
+    )
+    parser.add_argument(
+        "--journey",
+        type=float,
+        metavar="NETWORK_MS",
+        help="Realistic two-minute visits (journey.py), with this network delay per request",
     )
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--output", type=Path)
