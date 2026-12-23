@@ -6,9 +6,12 @@ import logging
 import re
 import sys
 from contextlib import suppress
+from functools import cache
 
 
-def youtube_rows(query):
+@cache
+def youtube_tool():
+    """Built once: creating it and its extractor costs far more than a search."""
     from yt_dlp import YoutubeDL
 
     class Quiet:
@@ -18,7 +21,7 @@ def youtube_rows(query):
         warning = debug
         error = debug
 
-    with YoutubeDL(
+    return YoutubeDL(
         {
             "quiet": True,
             "no_warnings": True,
@@ -31,8 +34,11 @@ def youtube_rows(query):
             "extractor_retries": 0,
             "playlistend": 3,
         }
-    ) as tool:
-        result = tool.extract_info("ytsearch3:" + query, download=False)
+    )
+
+
+def youtube_rows(query):
+    result = youtube_tool().extract_info("ytsearch3:" + query, download=False)
     rows = []
     for item in (result or {}).get("entries", [])[:3]:
         if not isinstance(item, dict) or not re.fullmatch(
@@ -98,6 +104,8 @@ def main():
         # The slow part, done once. A missing library only fails its own searches.
         with suppress(Exception):
             importlib.import_module(library)
+    with suppress(Exception):
+        youtube_tool().get_info_extractor("YoutubeSearch")
     print(json.dumps({"status": "ready"}), flush=True)
     while line := sys.stdin.buffer.readline(32768):
         print(json.dumps(answer(line), ensure_ascii=False, allow_nan=False), flush=True)

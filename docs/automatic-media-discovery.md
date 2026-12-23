@@ -65,24 +65,24 @@ l’historique des diffusions. Un passage de rattrapage complet est suivi d’un
 pause de six heures. Les entrées les plus récemment inscrites sont traitées
 en premier, une par cycle de 30 secondes.
 
-Chaque recherche est limitée à deux minutes ; les appels MusicBrainz sont
+Chaque recherche est limitée à 200 secondes ; les appels MusicBrainz sont
 espacés d’au moins 1,1 seconde, conformément à ses
 [limites d’usage](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting).
-Un bail de trois minutes empêche les recherches en double et permet la reprise
+Un bail de cinq minutes empêche les recherches en double et permet la reprise
 après arrêt. Les erreurs sont réessayées après 15 minutes, les autres états
 après une journée. Les temporisations fournisseur sont également respectées.
 Les éléments déjà disponibles ne déclenchent aucun appel externe.
 
 Les outils synchrones partagent un seul sous-processus, gardé ouvert entre les
-recherches : sur le serveur de production, dont le CPU est bridé, charger `yt-dlp`
-et ses dépendances a pris 141 secondes, contre environ 6 secondes par recherche
-YouTube ensuite. Un processus par recherche était donc toujours tué avant sa
-première requête. Le démarrage dispose de 240 secondes, chaque recherche de 25,
-avec trois résultats et une sortie bornée. L’arrêt ou le dépassement de délai
-tue et attend le processus, plutôt que de laisser ses threads tourner ; il est
-remplacé au cycle suivant.
+recherches et préparé avant la première : sur le serveur de production, dont le
+CPU est bridé, charger `yt-dlp` prend de une à deux minutes et la première
+recherche YouTube 45 secondes, contre 6 à 17 secondes ensuite. Un processus par
+recherche était donc toujours tué avant de répondre. Le démarrage dispose de
+240 secondes, chaque recherche de 60, avec trois résultats et une sortie bornée.
+L’arrêt ou le dépassement de délai tue et attend le processus, plutôt que de
+laisser ses threads tourner ; il est remplacé au cycle suivant.
 Les secrets du serveur ne lui sont pas transmis. Les étapes YouTube, pochette
-et complément MusicBrainz disposent chacune de 35 secondes. Un résultat valide
+et complément MusicBrainz disposent de 75, 75 et 35 secondes. Un résultat valide
 est conservé même si une autre source échoue ; une temporisation protège cette
 dernière pendant les cycles suivants.
 
