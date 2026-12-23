@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import wave
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="radio-youtube-stats-") as directory:
                         title=f"Song {i}",
                         source="icy",
                         raw_metadata="original",
-                        detected_at=datetime.now(UTC),
+                        detected_at=datetime.now(UTC) - timedelta(minutes=1),
                         last_seen_at=datetime.now(UTC),
                     )
                 )
