@@ -67,9 +67,15 @@ L’étape 1 suffit presque toujours : 0,006 ms. Ajouter le passage : 0,04 ms.
 
 - Même `match_key` : regroupement automatique. Aucun des groupes obtenus ne réunit deux
   ISRC connus différents. Remix, live et versions restent séparés.
+- L’identifiant unique est **le nôtre** (`tracks.id`) : aucun numéro extérieur n’existe
+  pour tous les titres (≈ 49 % ont un ISRC, ≈ 55 % une fiche Deezer ou iTunes).
 - Même numéro Deezer ou iTunes, écriture différente (25 cas) : proposé à
   l’administrateur. Le numéro seul se trompe parfois, par exemple entre une chanson et
   sa version gospel.
+
+- Écriture très proche (morceaux de trois lettres en commun, 1 ms par titre) : proposée
+  aussi. La ressemblance ne décide pas : « Titre » et « Titre, pt. 2 » se ressemblent
+  plus (0,84) que deux écritures d’un même artiste (0,70).
 
 ### Recherche
 
@@ -85,9 +91,23 @@ L’index `tracks_by_popularity` range les titres du plus au moins diffusé.
   réponses des services externes restent en JSON).
 - 2e et 3e formes : chaque information ne dépend que de la clé de sa table. L’artiste ne
   dépend pas du passage, il n’y est donc plus.
-- Exceptions voulues, marquées ∑ : `plays`, `first_at`, `last_at` et `search` se
+- Exceptions voulues, marquées ∑ : `plays`, `first_at`, `last_at` et `search_text` se
   déduisent d’autres tables. Elles évitent de tout relire, et la base les tient à jour
-  (`search` l’est par l’application).
+  (`search_text` l’est par l’application).
+
+## Idée suivante : dire si une radio passe de la pub
+
+Le but est de rendre le site utile, au-delà des classements. Premiers indices :
+
+- **Le flux l’annonce parfois.** Sur une radio testée parmi neuf, les métadonnées
+  contiennent `adw_ad='true'` et la durée de chaque annonce. Vu seulement au début de
+  l’écoute (`preroll`) ; à vérifier pendant une coupure normale.
+- **Les trous entre les titres.** Heure du titre suivant moins durée du titre : ≈ 8 à
+  20 minutes par heure sans musique selon la radio. Cela mélange pub, animateur et
+  infos, et 16 à 62 % des durées sont inconnues : un indice, pas une preuve.
+
+Prochaine expérience, hors de cette refonte : suivre les métadonnées de quelques flux
+pendant 24 heures. Les tables seront ajoutées si le signal est fiable.
 
 ## Mesures
 
