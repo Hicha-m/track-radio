@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     # Header carrying the visitor address, set only behind a trusted proxy
     # (cf-connecting-ip with Cloudflare Tunnel). Empty: use the TCP peer.
     client_ip_header: str = ""
+    # Longest time an anonymous answer is shared between visitors; 0 disables sharing.
+    visitor_cache_seconds: float = Field(60, ge=0, le=300)
     heavy_requests_per_minute: int = Field(120, ge=0, le=100000)
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

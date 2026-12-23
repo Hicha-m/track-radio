@@ -78,6 +78,16 @@ def normalized_pair(artist, title):
     return tuple(normalize_search(v or "").replace("’", "'") for v in (artist, title))
 
 
+def personal_pairs(value):
+    """The visitor's canonical exclusions, as compared in SQL and in Python.
+
+    Both spellings: normalizing twice changes a few decorative letters (𝕊)."""
+    tracks = json.loads(value or "[]")
+    return {(t["artist"] or "", t["title"]) for t in tracks} | {
+        normalized_pair(t["artist"], t["title"]) for t in tracks
+    }
+
+
 def exclusion_id(artist, title):
     return hashlib.sha256(
         json.dumps(normalized_pair(artist, title), ensure_ascii=False).encode()

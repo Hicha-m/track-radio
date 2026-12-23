@@ -578,3 +578,40 @@ La base synthétique, aux fiches légères, ne pouvait pas le montrer.
 Les résultats de recherche avant et après sont identiques. Ces durées ne valent pas
 pour la production, qu’il faut mesurer après déploiement. La base garde sa taille sur
 le disque tant qu’un `VACUUM` n’est pas fait ; l’espace libéré est réutilisé.
+
+## Cent visiteurs simultanés (23 décembre 2026)
+
+Mini PC, base synthétique de 30 jours (≈ 281 000 passages), API limitée à la moitié
+d’un cœur et 512 Mio. Page = accueil complet, avec ses appels et ses pochettes.
+
+| 100 visiteurs | Erreurs | Page p50 | Page p95 |
+| --- | ---: | ---: | ---: |
+| Avant, même page | 25,3 % | 6,2 s | 8,2 s |
+| Après, même page | 0 % | 34 ms | 175 ms |
+| Après, même page, 15 min | 0 % | 29 ms | 158 ms |
+| Après, tous des filtres différents | 0,01 % | 0,7 s | 2,7 s |
+
+- Paliers : objectif (p95 < 2 s, erreurs < 1 %) tenu à 100, dépassé à 150 (p95 3,0 s).
+- Pic soudain à 300 : 5 % de refus contrôlés (`503`), retour à la normale ensuite.
+- Mémoire : 109 Mio au plus en endurance, 189 Mio avec les filtres tous différents.
+- Trente recherches lancées ensemble : environ un tiers refusées après 8 s d’attente ;
+  `/health` répond en 0,1 s (6,1 s avant leur mise en file).
+
+« Filtres différents » (`--varied`) est volontairement extrême : période, radios et
+titres masqués propres à chaque visite. L’objectif de 2 s n’y est pas tenu.
+
+### Causes et changements
+
+- Chaque visiteur recalculait tout : les réponses publiques identiques sont calculées
+  une fois et partagées brièvement (`app/visitor_cache.py`), vidées à chaque écriture.
+- Les longues lectures SQLite se gênent entre fils (6 ms de CPU seule, 46 ms à douze) :
+  elles passent chacune leur tour (`app/services/turns.py`).
+- Les recherches attendent sans occuper de fil ; 12 requêtes traitées à la fois.
+- Une liste commune par période sert aux sélections de radios et aux titres masqués.
+
+Ces mesures ne valent pas pour la production, dont le processeur garanti est plus
+faible (≈ 1/8 de cœur) : à mesurer après déploiement.
+
+```bash
+python scripts/perf/profiles.py copie.db --profile load --visitors 100 [--varied]
+```

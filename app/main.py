@@ -1,6 +1,8 @@
 import hashlib
+import json
 import os
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
@@ -8,6 +10,7 @@ from time import monotonic
 from typing import Annotated
 from urllib.parse import quote
 
+import anyio.to_thread
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -25,7 +28,7 @@ from app.assets import application_bundle
 from app.catalog_api import router as catalog_router
 from app.client_address import RateLimitMiddleware
 from app.config import settings
-from app.database import engine, get_db, get_explore_db
+from app.database import INTERACTIVE_POOL, engine, get_db, get_explore_db
 from app.export_api import router as export_router
 from app.i18n import CATALOGUES, language, translate
 from app.loading_profile import LoadingProfileMiddleware, instrument
@@ -39,9 +42,23 @@ from app.services.exclusions import canonical_exclusions, exclusion_conditions, 
 from app.services.explorer import ExploreFilters, explore
 from app.services.station_now_playing import StationNowFilters
 from app.services.stats import cached_top
+from app.visitor_cache import SharedValues, VisitorCacheMiddleware
 
 instrument(engine)
-app = FastAPI(title="Radio Tracker", version="0.1.0")
+# As many requests at once as interactive connections: beyond that, threads only wait
+# for a connection and contend for the interpreter (measured with 100 varied visitors).
+WORKER_THREADS = INTERACTIVE_POOL["pool_size"] + INTERACTIVE_POOL["max_overflow"]
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    anyio.to_thread.current_default_thread_limiter().total_tokens = WORKER_THREADS
+    yield
+
+
+app = FastAPI(title="Radio Tracker", version="0.1.0", lifespan=lifespan)
+# Innermost: shared answers still pass through the limits and security headers below.
+app.add_middleware(VisitorCacheMiddleware)
 app.add_middleware(LoadingProfileMiddleware)
 app.add_middleware(SecurityMiddleware)
 app.add_middleware(RateLimitMiddleware)
@@ -123,7 +140,7 @@ def prepared_top(
             status_code=503,
             headers={"Retry-After": "2", "Cache-Control": "no-store"},
         )
-    return result
+    return Response(plain_json(result), media_type="application/json")
 
 
 _served = OrderedDict()
@@ -146,7 +163,7 @@ def prepared_snapshot(db, period, limit=20, hidden="", station_id=None, selected
         result = read(db, period, limit, hidden, station_id, selected)
         if result is None:
             return None
-        response = {**result, "items": attach_metadata(db, result["items"])}
+        response = {**result, "items": attach_metadata(db, result["items"], shared=True)}
     except (OperationalError, SQLAlchemyTimeoutError):
         db.rollback()
         with _served_lock:
@@ -162,12 +179,17 @@ def prepared_snapshot(db, period, limit=20, hidden="", station_id=None, selected
     return response
 
 
-def initial_chart(request: Request, db: Session, stations_list):
+def plain_json(value):
+    """JSON of dictionaries, lists and dates: as FastAPI writes them, several times faster."""
+    return json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), default=lambda date: date.isoformat()
+    )
+
+
+def initial_chart(request: Request, db: Session, station_ids):
     """The ranking a first visit shows, in the page itself: no wait for a second request.
 
     Personal exclusions live in the browser, which then asks the API as before."""
-    from fastapi.encoders import jsonable_encoder
-
     from app.services.station_selection import station_ids as parse_stations
 
     params = request.query_params
@@ -176,7 +198,7 @@ def initial_chart(request: Request, db: Session, stations_list):
         wanted = set(parse_stations(params.get("station_ids") or params.get("station_id") or ""))
     except ValueError:
         wanted = set()
-    selected = sorted(s.id for s in stations_list if s.id in wanted)
+    selected = sorted(wanted.intersection(station_ids))
     key = (days, 20, "", selected[0] if len(selected) == 1 else None)
     key += (tuple(selected) if len(selected) > 1 else (),)
     with _served_lock:
@@ -184,9 +206,7 @@ def initial_chart(request: Request, db: Session, stations_list):
     if served is not None:
         # The page never waits for a new computation: the browser refreshes the
         # ranking right after, from the API.
-        return jsonable_encoder(
-            {"days": days, "stations": [str(i) for i in selected], "snapshot": served}
-        )
+        return {"days": days, "stations": [str(i) for i in selected], "snapshot": served}
     try:
         snapshot = prepared_snapshot(
             db,
@@ -202,9 +222,7 @@ def initial_chart(request: Request, db: Session, stations_list):
         snapshot = None
     if snapshot is None:
         return None
-    return jsonable_encoder(
-        {"days": days, "stations": [str(i) for i in selected], "snapshot": snapshot}
-    )
+    return {"days": days, "stations": [str(i) for i in selected], "snapshot": snapshot}
 
 
 @app.get("/health")
@@ -238,12 +256,11 @@ def stations(db: DbSession):
 
 @app.get("/api/stations/now-playing")
 def station_now_playing(db: DbSession, filters: Annotated[StationNowFilters, Query()]):
-    from fastapi.encoders import jsonable_encoder
+    from app.services.station_now_playing import shared_now_playing
 
-    from app.services.station_now_playing import now_playing
-
-    return JSONResponse(
-        jsonable_encoder(now_playing(db, filters.exclusions, station_id=filters.station_id)),
+    return Response(
+        plain_json(shared_now_playing(db, filters.exclusions, filters.station_id)),
+        media_type="application/json",
         headers={"Cache-Control": "no-store"},
     )
 
@@ -379,12 +396,40 @@ def dashboard(
         "/admin/exclusions": ("Exclusions", "Gérez les titres masqués et la blacklist globale."),
     }
     station_id = parse_station_id(station_id)
+    # Everything but the ranking is the same for every visitor of a page.
+    key = (db.get_bind(), path, language(request), station_id)
+    page = None if path.startswith("/admin") else _pages.get(key)
+    if page is None:
+        page = render_page(request, db, station_id, admin_titles.get(path, ("Connexion", "")))
+        if not path.startswith("/admin"):
+            _pages.put(key, page)
+    before, after, station_ids = page
+    chart = initial_chart(request, db, station_ids) if path == "/" else None
+    return HTMLResponse(b"".join((before, chart_script(chart), after)))
+
+
+_pages = SharedValues(seconds=5, kept=16)
+# Written in dashboard.html where the ranking goes.
+CHART_SLOT = "<!-- chart-initial -->"
+
+
+def chart_script(chart):
+    if chart is None:
+        return b""
+    text = plain_json(chart)
+    # As Jinja's tojson: nothing in a title can close the script element.
+    for character in "<>&'":
+        text = text.replace(character, f"\\u{ord(character):04x}")
+    return f'<script id="chart-initial" type="application/json">{text}</script>'.encode()
+
+
+def render_page(request, db, station_id, admin_title):
+    """(HTML before the ranking, HTML after it, identifiers of the stations)."""
+    path = request.url.path
     stations_list = list(db.scalars(select(Station).order_by(Station.name)))
-    selected_station = db.get(Station, station_id) if station_id else None
-    return templates.TemplateResponse(
-        request,
-        "dashboard.html",
+    html = templates.get_template("dashboard.html").render(
         {
+            "request": request,
             "language": language(request),
             "translations": CATALOGUES[language(request)],
             "french_translations": CATALOGUES["fr"],
@@ -392,11 +437,11 @@ def dashboard(
             "stations": stations_list,
             "home_stations": [s for s in stations_list if not s.slug.startswith("skyrock-")],
             "station_id": station_id,
-            "selected_station": selected_station,
-            "is_search": request.url.path == "/recherche",
-            "page": request.url.path,
-            "admin_title": admin_titles.get(path, ("Connexion", ""))[0],
-            "admin_description": admin_titles.get(path, ("Connexion", ""))[1],
+            "selected_station": db.get(Station, station_id) if station_id else None,
+            "is_search": path == "/recherche",
+            "page": path,
+            "admin_title": admin_title[0],
+            "admin_description": admin_title[1],
             "genres": list(
                 db.scalars(
                     select(TrackMetadata.primary_genre)
@@ -408,9 +453,10 @@ def dashboard(
             if path == "/recherche"
             else [],
             "asset_version": ASSET_VERSION,
-            "initial_chart": initial_chart(request, db, stations_list) if path == "/" else None,
-        },
+        }
     )
+    before, _, after = html.partition(CHART_SLOT)
+    return before.encode(), after.encode(), [s.id for s in stations_list]
 
 
 app.include_router(metrics_router)

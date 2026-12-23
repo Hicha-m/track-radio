@@ -14,14 +14,18 @@ import random
 import shlex
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
 ROOT = Path(__file__).resolve().parents[2]
+# Loading the certificates for each visitor took more CPU than the requests measured.
+TLS = ssl.create_default_context()
 UVICORN = "--workers 1 --timeout-keep-alive 5 --no-access-log"
 HOME_API = [
     "/api/stats/prepared?limit=20&period=7",
@@ -95,20 +99,41 @@ class Recorder:
         }
 
 
-async def home(recorder, client, base, stations, artwork):
+async def home(recorder, client, base, stations, artwork, page="/", api=HOME_API):
     started = time.perf_counter()
-    await recorder.get(client, base, "/")
-    paths = HOME_API + ([f"/api/stations/{s}/artwork" for s in stations] if artwork else [])
+    await recorder.get(client, base, page)
+    paths = api + ([f"/api/stations/{s}/artwork" for s in stations] if artwork else [])
     await asyncio.gather(*(recorder.get(client, base, path) for path in paths))
     recorder.samples.setdefault("PAGE ACCUEIL COMPLÈTE", []).append(
         (time.perf_counter() - started) * 1000
     )
 
 
-async def visitor(recorder, base, stations, artwork, deadline, rng):
+def varied_home(stations, rng):
+    """A home page of the visitor's own: period, stations and hidden titles.
+
+    Identical pages share one computation on the server; these mostly do not."""
+    period = rng.choice(["1", "7", "7", "30", "all"])
+    chosen = rng.sample(stations, rng.choice([0, 0, 1, 2, 3]))
+    selection = f"&station_ids={','.join(map(str, chosen))}" if chosen else ""
+    hidden = ""
+    if rng.random() < 0.3:
+        titles = [{"title": f"Titre {rng.randint(1, 4000)}", "artist": None} for _ in range(3)]
+        hidden = "&exclusions=" + quote(json.dumps(titles))
+    return f"/?days={period}{selection}", [
+        f"/api/stats/prepared?limit=20&period={period}{selection}{hidden}",
+        "/api/exclusions/revision",
+        f"/api/stations/now-playing?{hidden[1:]}",
+        "/api/admin/session",
+    ]
+
+
+async def visitor(recorder, base, stations, artwork, deadline, rng, varied=False):
     while time.monotonic() < deadline:
-        async with httpx.AsyncClient() as client:  # a new visitor: no shared connection
-            await home(recorder, client, base, stations, artwork)
+        # A new visitor: no shared connection.
+        async with httpx.AsyncClient(verify=TLS) as client:
+            page = varied_home(stations, rng) if varied else ("/", HOME_API)
+            await home(recorder, client, base, stations, artwork, *page)
         await asyncio.sleep(rng.uniform(1, 4))
 
 

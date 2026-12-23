@@ -13,6 +13,9 @@ os.environ["DATABASE_URL"] = "sqlite:///./test-unused.db"
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
 # Most tests issue many searches quickly; the limiter has its own tests.
 os.environ["HEAVY_REQUESTS_PER_MINUTE"] = "0"
+# Most tests write to the database directly between two requests; the answers shared
+# between visitors have their own tests.
+os.environ["VISITOR_CACHE_SECONDS"] = "0"
 
 
 @pytest.fixture(autouse=True)

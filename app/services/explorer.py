@@ -14,6 +14,7 @@ from app.services.exclusions import ExclusionFilters, exclusion_conditions, glob
 from app.services.search_text import normalize_search
 from app.services.station_selection import station_ids
 from app.services.track_identity import grouping_columns
+from app.services.turns import OneAtATime
 
 
 class ExploreFilters(ExclusionFilters):
@@ -73,6 +74,15 @@ _lock = Lock()
 def invalidate_explorer():
     with _lock:
         _cache.clear()
+
+
+def _recent(key):
+    with _lock:
+        cached = _cache.get(key)
+        if cached and cached[0] > monotonic():
+            _cache.move_to_end(key)
+            return cached[1]
+    return None
 
 
 def text_match(column, value, exact=False, unicode=True):
@@ -144,14 +154,19 @@ def conditions(filters, unicode=True, model=Play):
     return values
 
 
+# Reading every title: longer than a ranking, hence more patience.
+_turn = OneAtATime(seconds=8)
+
+
 def explore(db, filters):
     key = (db.get_bind(), global_revision(db), filters.model_dump_json())
-    with _lock:
-        cached = _cache.get(key)
-        if cached and cached[0] > monotonic():
-            _cache.move_to_end(key)
-            return cached[1]
-    result = query_results(db, filters)
+    if cached := _recent(key):
+        return cached
+    if filters.view == "tracks" and not filters.track_id:
+        with _turn:
+            result = _recent(key) or query_results(db, filters)
+    else:
+        result = query_results(db, filters)
     with _lock:
         _cache[key] = (monotonic() + 3, result)
         _cache.move_to_end(key)

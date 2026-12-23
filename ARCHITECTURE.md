@@ -174,7 +174,8 @@ playlists et exports. Une recherche coûteuse ne peut donc plus priver l’accue
 de connexion. Chaque requête a un budget SQL (2 s interactif, 10 s lourd, 15 s
 admin, 30 s export) appliqué par un progress handler SQLite ; un dépassement ou
 un pool saturé répond `503` avec `Retry-After` au lieu de bloquer ou d’échouer
-en `500`. Les sessions des workers n’ont pas de budget. SQLite est configuré avec
+en `500`. Les recherches attendent leur tour (2 à la fois, 8 s au plus) sans occuper
+de fil ; les classements particuliers se calculent un par un. Les sessions des workers n’ont pas de budget. SQLite est configuré avec
 WAL, clés étrangères actives, `synchronous=NORMAL`, délai de verrouillage 5 s,
 cache de 4 Mio par connexion, `mmap_size` de 256 Mio pour l’API (0 pour les workers,
 dont le conteneur de 128 Mio ne peut pas tenir la projection) et WAL tronqué à 64 Mio.
@@ -218,6 +219,7 @@ Sources : [modèles](app/models.py), [base](app/database.py), [migrations](migra
 | Cache existant | Portée | Limite et expiration dans le code |
 | --- | --- | --- |
 | Classements courants préparés | SQLite, partagés entre API et worker | Avancés par les seuls changements (journal, passages entrant ou sortant de la fenêtre, titres masqués ou rétablis) : 1 min (24 h et 7 j, décision D03), 10 min (30 j), 30 min (tout) ; recomptés en entier seulement au premier usage ou en cas d’incohérence ; lecture calculée une fois par publication puis gardée en mémoire |
+| Réponses publiques `VisitorCacheMiddleware` | Mémoire du processus API | 8 Mio ; expiration courte par route (`VISITOR_CACHE_SECONDS`, 0 désactive), calcul unique pour les demandes simultanées ; ignoré avec session admin ou `Authorization` ; vidé par toute écriture réussie de l’API |
 | Résultat d’un classement préparé | Mémoire du processus API | 256 entrées ; réutilisé tant que la période n’est pas republiée et que la révision de blacklist ne change pas |
 | Classement particulier `cached_top` | Mémoire du processus API | 64 entrées ; 30 s par défaut, paramétrables |
 | Statistiques détaillées | Mémoire du processus API | 64 entrées ; 30 s |
