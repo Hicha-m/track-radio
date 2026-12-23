@@ -45,6 +45,31 @@ def test_icy_metadata_and_no_audio_saved():
     assert (metadata.artist, metadata.title) == ("Artist", "Track")
 
 
+@pytest.mark.parametrize(
+    ("name", "text", "music"),
+    [
+        ("RFM", "RFM - Le Meilleur De La Musique", False),
+        ("Europe 2", "Europe 2 - Pop Radio", False),
+        ("RFM", "ELSA - T'En Vas Pas", True),
+    ],
+)
+def test_icy_station_slogan_is_not_music(name, text, music):
+    raw = f"StreamTitle='{text}';StreamUrl='';".encode().ljust(80, b"\0")
+    station = Station(name=name, stream_url="https://radio.example/live", source_type="icy")
+    response = httpx.Response(
+        200, headers={"icy-metaint": "4"}, stream=Chunks([b"aaaa" + b"\x05" + raw])
+    )
+    assert run_fetch(response, station).is_music is music
+
+
+def test_icy_startup_ad_has_no_title():
+    raw = b"StreamTitle='';StreamUrl='';adw_ad='true';insertionType='preroll';".ljust(80, b"\0")
+    response = httpx.Response(
+        200, headers={"icy-metaint": "4"}, stream=Chunks([b"aaaa" + b"\x05" + raw])
+    )
+    assert run_fetch(response) is None
+
+
 @pytest.mark.parametrize("source_type", ["json", "html"])
 def test_web_body_without_content_length_is_bounded(monkeypatch, source_type):
     monkeypatch.setattr(settings, "max_response_bytes", 4096)

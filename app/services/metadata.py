@@ -1,7 +1,7 @@
 import asyncio
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -84,7 +84,10 @@ async def fetch_icy(station: Station, client: httpx.AsyncClient) -> TrackMetadat
                         )
                         checked_metadata(artist, title, raw, "icy")
                         return TrackMetadata(artist, title, raw, "icy", None, event_id, music)
-                    return checked_metadata(artist, title, raw, "icy")
+                    checked = checked_metadata(artist, title, raw, "icy")
+                    # Between songs, some streams send "<station> - <slogan>".
+                    slogan = artist and artist.casefold() == (station.name or "").casefold()
+                    return replace(checked, is_music=False) if slogan else checked
     return None
 
 

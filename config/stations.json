@@ -22,10 +22,7 @@
     "name": "Europe 2",
     "slug": "europe2",
     "stream_url": "https://europe2.lmn.fm/europe2.mp3",
-    "source_type": "json",
-    "metadata_url": "https://www.europe2.fr/cetait-quoi-ce-titre/history?idplayer=1&player_id=1&limit=8&ts=&date_diffusion=",
-    "json_artist_path": "nowplaying.0.artist",
-    "json_title_path": "nowplaying.0.title",
+    "source_type": "icy",
     "website_url": "https://www.europe2.fr/"
   },
   {
@@ -53,11 +50,7 @@
     "slug": "rfm",
     "stream_url": "https://rfm.lmn.fm/rfm.mp3",
     "website_url": "https://www.rfm.fr/",
-    "source_type": "json",
-    "metadata_url": "https://www.rfm.fr/cetait-quoi-ce-titre/history?idplayer=1&player_id=1&limit=8&ts=&date_diffusion=",
-    "json_artist_path": "nowplaying.0.artist",
-    "json_title_path": "nowplaying.0.title",
-    "json_started_path": "nowplaying.0.time"
+    "source_type": "icy"
   },
   {
     "name": "FIP",
