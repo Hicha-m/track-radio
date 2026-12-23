@@ -170,9 +170,11 @@ def radiofrance_start(value) -> int | None:
                 value = float(value)
             except ValueError:
                 date = datetime.fromisoformat(value.replace("Z", "+00:00"))
-                return int(date.timestamp() * 1000) if date.tzinfo else None
+                start = int(date.timestamp() * 1000) if date.tzinfo else 0
+                return start if start > 0 else None
         if type(value) in (int, float) and value > 0:
-            return int(value if value >= 100_000_000_000 else value * 1000)
+            # Less than a millisecond is no start either.
+            return int(value if value >= 100_000_000_000 else value * 1000) or None
     except (ValueError, OverflowError):
         pass
     return None

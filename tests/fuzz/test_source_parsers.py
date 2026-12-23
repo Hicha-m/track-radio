@@ -2,7 +2,7 @@
 
 import math
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from app.services.collection_schedule import failure_delay, next_delay, retry_after
@@ -29,6 +29,8 @@ def test_icy_block(block):
     assert title is None or (title and title == title.strip())
 
 
+@example(4.4e-238)
+@example("1969-12-31T00:00:00Z")
 @given(st.one_of(JSON, st.text(max_size=40)))
 def test_radiofrance_start(value):
     start = radiofrance_start(value)
