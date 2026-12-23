@@ -9,7 +9,7 @@ from sqlalchemy import and_, select, true
 
 from app.config import settings
 from app.models import GlobalExclusion, Play, Station, TrackMetadata
-from app.services.catalog import safe_url
+from app.services.catalog import cover_link, safe_url
 from app.services.exclusions import ExclusionFilters, exclusion_conditions, normalized_pair
 from app.services.track_identity import identity
 
@@ -135,8 +135,8 @@ def now_playing(db, exclusions="", now=None, station_id=None):
         {
             row.id: {
                 **(row.selected or {}),
-                "cover_url": safe_url((row.selected or {}).get("cover_url"))
-                or safe_url(row.temporary_cover_url),
+                "cover_url": cover_link((row.selected or {}).get("cover_url"))
+                or cover_link(row.temporary_cover_url),
             }
             for row in db.execute(
                 select(

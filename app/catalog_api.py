@@ -17,6 +17,7 @@ from app.database import get_db
 from app.models import Play, Station, TrackMetadata
 from app.security import require_admin
 from app.services.catalog import (
+    cover_link,
     fetch_json,
     identity,
     public_metadata,
@@ -295,7 +296,7 @@ def metadata(
     artwork = (entry.attempts or {}).get("artwork", {})
     if (
         artwork.get("status") == "matched"
-        and artwork.get("cover_url") == result["cover_url"]
+        and cover_link(artwork.get("cover_url")) == result["cover_url"]
         and not safe_url((entry.selected or {}).get("cover_url"))
     ):
         result["artwork"] = {
