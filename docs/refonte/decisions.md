@@ -20,3 +20,7 @@ nouveau.
 | 2026-12-23 | Garder toutes les propositions des catalogues | Seulement celles **à départager** | ≈ 45 % de la base ; on peut les redemander au service |
 | 2026-12-23 | Index plein texte (FTS5, mots et trigrammes) | **Pas maintenant** | 0,1 ms au lieu de 2 ms, mais une table de plus à tenir. À reprendre si le catalogue dépasse ≈ 200 000 titres |
 | 2026-12-23 | Quitter micro1 pour un serveur plus rapide | **Rester** sur micro1 | Petit projet : c’est à la base d’être légère. À revoir selon les mesures de l’étape 4 |
+| 2026-12-23 | `kind` : colonne ou table | **Colonne** avec valeurs autorisées | Quatre valeurs fixes, sans information propre. Une table deviendrait utile si l’administrateur pouvait en créer |
+| 2026-12-23 | Base vectorielle (pgvector) pour les titres proches | **Écartée** | Elle compare surtout des sens ; ici ce sont des lettres. Les morceaux de trois lettres suffisent, en 1 ms, sans service de plus |
+| 2026-12-23 | Identifiant extérieur comme clé d’un titre (ISRC, Deezer) | **Écarté** | Absent pour près de la moitié des titres et parfois faux. Clé interne, numéros extérieurs à côté |
+| 2026-12-23 | Noms `search` et `slug` | Renommés `name_key`, `search_text`, `code` | Les anciens noms ne disaient pas à quoi ils servent |

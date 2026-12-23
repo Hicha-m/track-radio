@@ -6,14 +6,14 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE stations (
   id    INTEGER PRIMARY KEY,
   name  TEXT NOT NULL UNIQUE CHECK (length(name) <= 100),
-  slug  TEXT NOT NULL UNIQUE CHECK (length(slug) <= 100)
+  code  TEXT NOT NULL UNIQUE CHECK (length(code) <= 100)  -- repère du fichier stations.json
   -- + adresses, logo et réglages de collecte
 ) STRICT;
 
 CREATE TABLE artists (
-  id      INTEGER PRIMARY KEY,
-  name    TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 300),
-  search  TEXT NOT NULL UNIQUE                 -- sans accents, majuscules ni ponctuation
+  id        INTEGER PRIMARY KEY,
+  name      TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 300),
+  name_key  TEXT NOT NULL UNIQUE               -- nom simplifié : un artiste = une ligne
 ) STRICT;
 
 CREATE TABLE tracks (
@@ -22,12 +22,12 @@ CREATE TABLE tracks (
   title      TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 500),
   kind       TEXT NOT NULL DEFAULT 'music' CHECK (kind IN ('music', 'show', 'ad', 'jingle')),
   -- Valeurs déduites, tenues par la base : gardées pour la vitesse seulement.
-  search     TEXT NOT NULL DEFAULT '',         -- toutes les écritures, pour la recherche
+  search_text TEXT NOT NULL DEFAULT '',        -- toutes les écritures simplifiées, à la suite
   plays      INTEGER NOT NULL DEFAULT 0 CHECK (plays >= 0),
   first_at   INTEGER,
   last_at    INTEGER
 ) STRICT;
-CREATE INDEX tracks_by_popularity ON tracks (kind, plays, search);
+CREATE INDEX tracks_by_popularity ON tracks (kind, plays, search_text);
 CREATE INDEX tracks_by_last ON tracks (kind, last_at);
 CREATE INDEX tracks_by_artist ON tracks (artist_id);
 
