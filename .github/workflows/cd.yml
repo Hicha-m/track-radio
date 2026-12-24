@@ -64,6 +64,34 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
+  sign:
+    # Proves that the image was built here, by this workflow (Cosign, no key to keep:
+    # the signature is tied to the workflow's GitHub identity). deploy does not wait
+    # for it: a Sigstore outage must not prevent a deployment.
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      packages: write
+      id-token: write
+    env:
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign the published digest, then check the signature
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}@$DIGEST"
+          printf '%s' "$GHCR_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cosign sign --yes "$image"
+          cosign verify "$image" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/cd.yml@refs/heads/master" \
+            > /dev/null
+
   deploy:
     needs: publish
     runs-on: ubuntu-latest
