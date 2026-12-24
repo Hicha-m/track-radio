@@ -436,7 +436,9 @@ docker compose up -d --wait
 docker compose ps
 ```
 
-Les fichiers `requirements.lock` et `requirements-dev.lock` verrouillent les dépendances transitives avec leurs empreintes. Pour les actualiser après modification de `pyproject.toml`, utiliser `uv pip compile pyproject.toml --universal --generate-hashes --python-version 3.12 -o requirements.lock` et la même commande avec `--extra dev -o requirements-dev.lock`. Relancer tests et audit avant publication.
+Les fichiers `requirements.lock` et `requirements-dev.lock` verrouillent les dépendances transitives avec leurs empreintes. Pour les actualiser après modification de `pyproject.toml`, utiliser `uv pip compile pyproject.toml --universal --generate-hashes --python-version=3.12 --output-file=requirements.lock` et la même commande avec `--extra=dev --output-file=requirements-dev.lock`. Garder cette forme avec `=` : Renovate relit la commande dans l’en-tête des fichiers. Relancer tests et audit avant publication.
+
+Renovate (`renovate.json`) propose au plus une mise à jour groupée par mois, plus les correctifs de failles connues. Il ne fusionne jamais ; les versions majeures sont seulement listées. Fusionner une de ses demandes déploie en production si `requirements.lock` ou `Dockerfile` change.
 
 ## Santé des conteneurs
 
