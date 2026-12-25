@@ -69,6 +69,12 @@ visiteurs très actifs (rechargement toutes les 1 à 4 s), rupture à 20 ; pic d
 - **DAST** : OWASP ZAP (baseline) explore l'image construite en CI ; une alerte
   de risque moyen ou élevé non justifiée dans `scripts/security/zap_verdict.py`
   fait échouer la CI.
+- **Image Docker** : Trivy liste les failles connues de l'image (résumé du job
+  `image-scan`). Essai sans blocage : le job passe au rouge si une faille critique
+  a déjà un correctif, mais la CI et le déploiement continuent. Le CD signe
+  l'image publiée avec Cosign, sans clé à conserver ; rien ne refuse encore une
+  image non signée. Vérifier une image :
+  `cosign verify ghcr.io/hicha-m/track-radio@sha256:… --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/Hicha-m/track-radio/.github/workflows/cd.yml@refs/heads/master`.
 - Un test d'intrusion humain reste nécessaire pour ce qu'un outil ne voit pas
   (logique métier, enchaînements) ; les tests `security` en couvrent la base.
 
@@ -76,9 +82,9 @@ visiteurs très actifs (rechargement toutes les 1 à 4 s), rupture à 20 ; pic d
 
 | Moment | Ce qui tourne |
 | --- | --- |
-| Chaque push (CI) | Ruff (dont SAST), contrôles JS, pip-audit, toutes les couches sauf E2E avec couverture ≥ 89 %, migrations aller-retour ; E2E ; image Docker : smoke et ZAP |
+| Chaque push (CI) | Ruff (dont SAST), contrôles JS, pip-audit, toutes les couches sauf E2E avec couverture ≥ 89 %, migrations aller-retour ; E2E ; image Docker : smoke, ZAP et scan Trivy (sans blocage) |
 | Chaque push sur master | CodeQL |
-| CD | Déploiement seulement si ce qui s'exécute en production a changé (`scripts/deploy_needed.sh`) ; smoke de la production après chaque exécution |
+| CD | Déploiement seulement si ce qui s'exécute en production a changé (`scripts/deploy_needed.sh`) ; signature de l'image ; smoke de la production après chaque exécution |
 | Chaque heure | **Monitoring** : smoke de la production (classements à jour, collecte active), en pause pendant un déploiement |
 | Chaque semaine | **Performance** : charge, stress, pic, endurance sous limites |
 

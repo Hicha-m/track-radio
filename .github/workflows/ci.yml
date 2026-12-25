@@ -96,3 +96,31 @@ jobs:
           name: zap-report
           path: zap/
           retention-days: 14
+
+  image-scan:
+    # Known vulnerabilities of the image. Trial: warns without blocking the deployment
+    # (CD follows this workflow's conclusion). Remove continue-on-error to block.
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      # trivy 0.77.0
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Check that Trivy comes from its official release
+        run: |
+          cosign verify "$TRIVY_IMAGE" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp '^https://github\.com/aquasecurity/trivy/\.github/workflows/[^@]+@refs/tags/v0\.77\.0$' \
+            > /dev/null
+      - run: docker build --target runtime -t radio-scan .
+      - run: bash scripts/security/scan_image.sh radio-scan
