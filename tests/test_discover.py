@@ -162,3 +162,28 @@ def test_new_pages_and_old_links(client, stations):
     assert f'data-stations="{stations[0].id},{stations[1].id}"' in chart
     review = client.get("/admin/musique", follow_redirects=False)
     assert review.headers["location"] == "/admin?next=/admin/musique"
+
+
+def test_an_expired_answer_is_served_while_the_next_one_is_computed(client, db, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+
+    from app import discover_api
+
+    class Now:
+        """Runs the background refresh at once."""
+
+        def __init__(self, target, args, daemon):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            self.run()
+
+    monkeypatch.setattr(discover_api, "Thread", Now)
+    monkeypatch.setattr(discover_api, "heavy_sessions", lambda: sessionmaker(bind=db.get_bind()))
+    results = iter(("first", "second", "third"))
+
+    def read():
+        return discover_api.remembered(db, "test", (), 0, lambda session: next(results))
+
+    assert [read(), read(), read()] == ["first", "first", "second"]
+    assert not discover_api._refreshing

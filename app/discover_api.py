@@ -1,24 +1,28 @@
 """What moved, what is new, and where a song plays: reads of the collected plays only."""
 
 import json
+import logging
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.database import get_heavy_db
+from app.config import settings
+from app.database import get_heavy_db, heavy_sessions
 from app.models import Play, Station
 from app.services.catalog import attach_metadata
 from app.services.exclusions import ExclusionFilters, exclusion_conditions, global_revision
 from app.services.station_selection import station_ids as parse_stations
 from app.services.track_identity import identity
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/discover")
 Db = Annotated[Session, Depends(get_heavy_db)]
 PERIODS = {"1": 1, "7": 7, "30": 30}
@@ -30,24 +34,53 @@ HISTORY_DAYS = 21
 TRACK_ID = r"^[a-f0-9]{64}$"
 StationId = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
+# An expired answer is still served while a new one is computed, up to this age.
+STALE_SECONDS = 6 * 3600
+
 _cache = OrderedDict()
+_refreshing = set()
 _lock = Lock()
 
 
-def remembered(db, name, parameters, seconds, compute):
-    """One result per blacklist revision and parameters, kept for a while in memory."""
-    key = (db.get_bind(), global_revision(db), name, parameters)
+def keep(key, seconds, result, stale=STALE_SECONDS):
+    now = monotonic()
     with _lock:
-        found = _cache.get(key)
-        if found and found[0] > monotonic():
-            _cache.move_to_end(key)
-            return found[1]
-    result = compute()
-    with _lock:
-        _cache[key] = (monotonic() + seconds, result)
+        _cache[key] = (now + seconds, now + seconds + stale, result)
         _cache.move_to_end(key)
         while len(_cache) > 128:
             _cache.popitem(last=False)
+
+
+def refresh(key, seconds, compute):
+    try:
+        with heavy_sessions()() as db:
+            db.info["deadline"] = monotonic() + 3 * settings.sql_heavy_seconds
+            keep(key, seconds, compute(db))
+    except SQLAlchemyError:
+        # The previous answer stays; the next visit tries again.
+        logger.warning("discover refresh failed: %s", key[2])
+    finally:
+        with _lock:
+            _refreshing.discard(key)
+
+
+def remembered(db, name, parameters, seconds, compute, stale=STALE_SECONDS):
+    """One result per blacklist revision and parameters: only the first visit waits."""
+    key = (db.get_bind(), global_revision(db), name, parameters)
+    with _lock:
+        fresh, usable, result = _cache.get(key, (0, 0, None))
+        now = monotonic()
+        late = fresh <= now < usable and key not in _refreshing
+        if late:
+            _refreshing.add(key)
+        if now < usable:
+            _cache.move_to_end(key)
+    if late:
+        Thread(target=refresh, args=(key, seconds, compute), daemon=True).start()
+    if now < usable:
+        return result
+    result = compute(db)
+    keep(key, seconds, result, stale)
     return result
 
 
@@ -76,8 +109,12 @@ def ranked(db, exclusions, since, until, stations=(), limit=RANKS_KEPT):
         plays,
         func.count(func.distinct(Play.station_id)),
     ).where(Play.detected_at >= since, Play.detected_at < until, *visible(db, exclusions))
-    if stations:
-        query = query.where(Play.station_id.in_(stations))
+    if len(stations) == 1:
+        query = query.where(Play.station_id == stations[0])
+    elif stations:
+        # The expression keeps SQLite on the covering index of the period: through the
+        # stations' index, every play is one random read of a slow disk.
+        query = query.where((Play.station_id + 0).in_(stations))
     query = query.group_by(Play.track_id).order_by(plays.desc(), title, Play.track_id)
     return [tuple(row) for row in db.execute(query.limit(limit))]
 
@@ -114,7 +151,7 @@ def movement(db: Db, filters: Annotated[MovementFilters, Query()]):
     except ValueError as error:
         raise HTTPException(422, "Sélection de radios invalide.") from error
 
-    def compute():
+    def compute(db):
         width = timedelta(days=PERIODS[filters.period])
         until = utcnow() - width
         rows = ranked(db, filters.exclusions, until - width, until, stations)
@@ -124,14 +161,14 @@ def movement(db: Db, filters: Annotated[MovementFilters, Query()]):
             "kept": RANKS_KEPT if len(rows) == RANKS_KEPT else None,
         }
 
-    return remembered(db, "movement", (filters.period, stations, filters.exclusions), 600, compute)
+    return remembered(db, "movement", (filters.period, stations, filters.exclusions), 1800, compute)
 
 
 @router.get("/home")
 def home(db: Db, filters: Annotated[ExclusionFilters, Query()]):
     """Songs climbing this week, and songs heard for the first time."""
 
-    def compute():
+    def compute(db):
         now, week = utcnow(), timedelta(days=7)
         stations = main_stations(db)
         if not stations:
@@ -184,7 +221,7 @@ class LastFilters(ExclusionFilters):
 def last_plays(db: Db, filters: Annotated[LastFilters, Query()]):
     """The latest play of each of these songs, for the favourites kept in the browser."""
 
-    def compute():
+    def compute(db):
         items = {}
         for key in dict.fromkeys(filters.tracks.split(",")):
             row = db.execute(
@@ -202,7 +239,7 @@ def last_plays(db: Db, filters: Annotated[LastFilters, Query()]):
                 }
         return {"items": items}
 
-    return remembered(db, "last", (filters.tracks, filters.exclusions), 30, compute)
+    return remembered(db, "last", (filters.tracks, filters.exclusions), 30, compute, stale=0)
 
 
 class TrackFilters(ExclusionFilters):
@@ -213,7 +250,7 @@ class TrackFilters(ExclusionFilters):
 def track(db: Db, filters: Annotated[TrackFilters, Query()]):
     """Plays per UTC day over two weeks, and the stations that play it most in seven days."""
 
-    def compute():
+    def compute(db):
         now = utcnow()
         first = (now - timedelta(days=13)).replace(hour=0, minute=0, second=0)
         where = [Play.track_id == filters.track_id, *visible(db, filters.exclusions)]
@@ -238,7 +275,7 @@ def track(db: Db, filters: Annotated[TrackFilters, Query()]):
             "stations": [{"id": i, "name": n, "plays": p} for i, n, p in stations],
         }
 
-    return remembered(db, "track", (filters.track_id, filters.exclusions), 60, compute)
+    return remembered(db, "track", (filters.track_id, filters.exclusions), 60, compute, stale=0)
 
 
 class StationFilters(ExclusionFilters):
@@ -251,7 +288,7 @@ def station(db: Db, filters: Annotated[StationFilters, Query()]):
     if db.get(Station, filters.station_id) is None:
         raise HTTPException(404, "Radio introuvable.")
 
-    def compute():
+    def compute(db):
         now = utcnow()
         since = now - timedelta(days=7)
         plays, unique = db.execute(
@@ -279,7 +316,7 @@ def compare(db: Db, filters: Annotated[CompareFilters, Query()]):
         raise HTTPException(422, "Choisissez deux radios différentes.")
     pair = (filters.station_a, filters.station_b)
 
-    def compute():
+    def compute(db):
         now = utcnow()
         since = now - timedelta(days=7)
         sides = [
