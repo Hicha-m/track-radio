@@ -65,7 +65,7 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    mem_limit: 128m
+    mem_limit: ${COLLECTOR_MEMORY_LIMIT:-128m}
     cpus: 0.5
     pids_limit: 32
     healthcheck:
