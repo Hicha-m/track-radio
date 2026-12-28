@@ -4,11 +4,11 @@
   let pending;
   let generation = 0;
   const notice = document.querySelector('#navigation-status');
-  const adminPaths = ['/admin', '/admin/dashboard', '/admin/radios', '/admin/diffusions', '/admin/catalogue', '/admin/exclusions', '/admin/workers'];
-  const paths = ['/', '/recherche', '/radios', '/stats', ...adminPaths];
+  const adminPaths = ['/admin', '/admin/dashboard', '/admin/radios', '/admin/diffusions', '/admin/musique', '/admin/catalogue', '/admin/exclusions', '/admin/workers'];
+  const paths = ['/', '/classement', '/radio', '/ma-musique', '/comparer', '/recherche', '/radios', '/stats', ...adminPaths];
   function mount() {
-    const pages = {'/': 'charts', '/recherche': 'search', '/stats': 'stats', '/radios': 'stations'};
-    const page = location.pathname === '/admin' ? 'adminLogin' : adminPaths.includes(location.pathname) ? 'admin' : pages[location.pathname] || 'charts';
+    const pages = {'/': 'home', '/classement': 'charts', '/radio': 'radio', '/ma-musique': 'library', '/comparer': 'compare', '/recherche': 'search', '/stats': 'stats', '/radios': 'stations'};
+    const page = location.pathname === '/admin' ? 'adminLogin' : adminPaths.includes(location.pathname) ? 'admin' : pages[location.pathname] || 'home';
     cleanup = window.RadioPages[page]();
     window.dispatchEvent(new Event('radio:pagechange'));
   }
@@ -42,10 +42,9 @@
       if (current !== generation) return;
       window.dispatchEvent(new Event('radio:beforepagechange'));
       cleanup?.();
-      document.querySelectorAll('.catalog-dialog, .admin-edit-dialog').forEach(dialog => { dialog.close(); dialog.remove(); });
+      document.querySelectorAll('.catalog-dialog, .admin-edit-dialog, .sheet, #now-playing-mode[open], #listening-settings[open]').forEach(dialog => { dialog.close(); if (!dialog.id) dialog.remove(); });
       main.replaceWith(document.importNode(next, true));
-      const navigation = html.querySelector('.sidebar nav');
-      document.querySelector('.sidebar nav').replaceWith(document.importNode(navigation, true));
+      for (const selector of ['.sidebar nav', '.tabbar']) document.querySelector(selector).replaceWith(document.importNode(html.querySelector(selector), true));
       document.title = html.title;
       if (replace) history.replaceState(null, '', url.pathname + url.search + url.hash);
       else if (push) history.pushState(null, '', url.pathname + url.search + url.hash);

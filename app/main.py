@@ -29,6 +29,7 @@ from app.catalog_api import router as catalog_router
 from app.client_address import RateLimitMiddleware
 from app.config import settings
 from app.database import INTERACTIVE_POOL, engine, get_db, get_explore_db
+from app.discover_api import router as discover_router
 from app.export_api import router as export_router
 from app.i18n import CATALOGUES, language, translate
 from app.loading_profile import LoadingProfileMiddleware, instrument
@@ -68,6 +69,7 @@ app.include_router(admin_router)
 app.include_router(export_router)
 app.include_router(playlist_router)
 app.include_router(artwork_router)
+app.include_router(discover_router)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 BUNDLE = application_bundle()
@@ -186,7 +188,7 @@ def plain_json(value):
     )
 
 
-def initial_chart(request: Request, db: Session, station_ids):
+def initial_chart(request: Request, db: Session, station_ids, main_ids):
     """The ranking a first visit shows, in the page itself: no wait for a second request.
 
     Personal exclusions live in the browser, which then asks the API as before."""
@@ -199,6 +201,9 @@ def initial_chart(request: Request, db: Session, station_ids):
     except ValueError:
         wanted = set()
     selected = sorted(wanted.intersection(station_ids))
+    if not selected and len(main_ids) < len(station_ids) and "toutes" not in params:
+        # Skyrock's local antennas broadcast the same songs: Skyrock counts once.
+        selected = sorted(main_ids)
     key = (days, 20, "", selected[0] if len(selected) == 1 else None)
     key += (tuple(selected) if len(selected) > 1 else (),)
     with _served_lock:
@@ -364,6 +369,10 @@ def parse_station_id(value: str | None) -> int | None:
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/classement", response_class=HTMLResponse)
+@app.get("/ma-musique", response_class=HTMLResponse)
+@app.get("/comparer", response_class=HTMLResponse)
+@app.get("/radio", response_class=HTMLResponse)
 @app.get("/recherche", response_class=HTMLResponse)
 @app.get("/radios", response_class=HTMLResponse)
 @app.get("/stats", response_class=HTMLResponse)
@@ -371,6 +380,7 @@ def parse_station_id(value: str | None) -> int | None:
 @app.get("/admin/dashboard", response_class=HTMLResponse)
 @app.get("/admin/radios", response_class=HTMLResponse)
 @app.get("/admin/diffusions", response_class=HTMLResponse)
+@app.get("/admin/musique", response_class=HTMLResponse)
 @app.get("/admin/exclusions", response_class=HTMLResponse)
 @app.get("/admin/catalogue", response_class=HTMLResponse)
 @app.get("/admin/workers", response_class=HTMLResponse)
@@ -380,6 +390,9 @@ def dashboard(
     station_id: str | None = None,
 ):
     path = request.url.path
+    if path == "/" and not request.query_params.keys().isdisjoint(CHART_FILTERS):
+        # The ranking was the home page: its shared links keep working.
+        return RedirectResponse(f"/classement?{request.url.query}", status_code=307)
     if path.startswith("/admin"):
         authenticated = current_session(request, db) is not None
         if path != "/admin" and not authenticated:
@@ -393,24 +406,30 @@ def dashboard(
         "/admin/radios": ("Radios", "Pilotez la collecte de vos stations."),
         "/admin/diffusions": ("Diffusions", "Consultez et corrigez les passages collectés."),
         "/admin/catalogue": ("Catalogue", "Vérifiez et enrichissez les fiches musicales."),
+        "/admin/musique": ("Musique ou pas ?", "Triez ce que les règles n’ont pas su trancher."),
         "/admin/exclusions": ("Exclusions", "Gérez les titres masqués et la blacklist globale."),
     }
     station_id = parse_station_id(station_id)
     # Everything but the ranking is the same for every visitor of a page.
+    if path == "/radio" and (station_id is None or db.get(Station, station_id) is None):
+        return RedirectResponse("/radios", status_code=303)
     key = (db.get_bind(), path, language(request), station_id)
     page = None if path.startswith("/admin") else _pages.get(key)
     if page is None:
         page = render_page(request, db, station_id, admin_titles.get(path, ("Connexion", "")))
         if not path.startswith("/admin"):
             _pages.put(key, page)
-    before, after, station_ids = page
-    chart = initial_chart(request, db, station_ids) if path == "/" else None
+    before, after, station_ids, main_ids = page
+    chart = (
+        initial_chart(request, db, station_ids, main_ids) if path in ("/", "/classement") else None
+    )
     return HTMLResponse(b"".join((before, chart_script(chart), after)))
 
 
 _pages = SharedValues(seconds=5, kept=16)
 # Written in dashboard.html where the ranking goes.
 CHART_SLOT = "<!-- chart-initial -->"
+CHART_FILTERS = {"station_id", "station_ids", "days"}
 
 
 def chart_script(chart):
@@ -424,18 +443,20 @@ def chart_script(chart):
 
 
 def render_page(request, db, station_id, admin_title):
-    """(HTML before the ranking, HTML after it, identifiers of the stations)."""
+    """(HTML before the ranking, HTML after it, every station, the main stations)."""
     path = request.url.path
     stations_list = list(db.scalars(select(Station).order_by(Station.name)))
+    home_stations = [s for s in stations_list if not s.slug.startswith("skyrock-")]
     html = templates.get_template("dashboard.html").render(
         {
             "request": request,
             "language": language(request),
-            "translations": CATALOGUES[language(request)],
+            # French is the fallback already sent to every page: not written twice.
+            "translations": {} if language(request) == "fr" else CATALOGUES[language(request)],
             "french_translations": CATALOGUES["fr"],
             "t": lambda key, **params: translate(key, language(request), **params),
             "stations": stations_list,
-            "home_stations": [s for s in stations_list if not s.slug.startswith("skyrock-")],
+            "home_stations": home_stations,
             "station_id": station_id,
             "selected_station": db.get(Station, station_id) if station_id else None,
             "is_search": path == "/recherche",
@@ -456,7 +477,12 @@ def render_page(request, db, station_id, admin_title):
         }
     )
     before, _, after = html.partition(CHART_SLOT)
-    return before.encode(), after.encode(), [s.id for s in stations_list]
+    return (
+        before.encode(),
+        after.encode(),
+        [s.id for s in stations_list],
+        [s.id for s in home_stations],
+    )
 
 
 app.include_router(metrics_router)

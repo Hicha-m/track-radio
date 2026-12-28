@@ -98,6 +98,7 @@
   const trackButton = document.querySelector('.player-copy');
   function setCurrentTrack(track) {
     currentTrack = track?.title ? track : null;
+    document.querySelector('#player-favourite').replaceChildren(...(currentTrack ? [window.RadioFavourites.button(currentTrack)] : []));
     trackButton.disabled = !currentTrack;
     trackButton.setAttribute('aria-label', currentTrack ? window.RadioI18n.t("ui.b04c6850d768", {p0: (currentTrack.title)}) : window.RadioI18n.t("ui.5e54e23ea65e"));
   }
@@ -278,10 +279,10 @@
     seek.hidden = mode === 'radio';
     document.querySelector('.player-live').hidden = mode !== 'radio';
     back.hidden = mode === 'radio' || !radio;
-    document.querySelectorAll('.station-card').forEach(card => {
-      const button = card.querySelector('.station-play');
+    document.querySelectorAll('.station-play').forEach(button => {
+      const card = button.closest('.station-card');
       const selected = mode === 'radio' && button.dataset.id === panel.dataset.stationId;
-      card.classList.toggle('selected', selected);
+      card?.classList.toggle('selected', selected);
       button.setAttribute('aria-pressed', String(selected && playing));
       button.setAttribute('aria-label', `${selected && playing ? window.RadioI18n.t("ui.42dd586c06d6") : window.RadioI18n.t("ui.b3266f2ad37b")} ${button.dataset.name}`);
       button.firstElementChild.textContent = selected && playing ? 'Ⅱ' : '▶';
@@ -582,7 +583,7 @@
     mode = 'video'; previewKey = null; setCurrentTrack(track); showArtwork(track);
     const station = track.station_id && document.querySelector(`.station-history-open[data-id="${CSS.escape(String(track.station_id))}"]`);
     title.textContent = track.title; artist.textContent = track.artist || '';
-    name.textContent = track.station_name || station?.textContent.trim() || window.RadioI18n.t("ui.fb7accfff8c6");
+    name.textContent = track.station_name || station?.dataset.name || window.RadioI18n.t("ui.fb7accfff8c6");
     video.setVolume(Number(volume.value), userMuted);
     sync(); syncProgress();
   }
@@ -591,7 +592,7 @@
     video = null; mode = 'preview'; audio = excerptAudio; stopExcerpt();
     label.textContent = window.RadioI18n.t("ui.adf3f3af5692"); sync(); syncProgress();
   }
-  window.RadioPlayer = {autoplay: () => autoplay.checked, preview, previewUrl, key, sync, pause, openMode, startVideo, videoStopped, videoState() {
+  window.RadioPlayer = {station: () => radio && {...radio}, listen: selectRadio, current: () => currentTrack, autoplay: () => autoplay.checked, preview, previewUrl, key, sync, pause, openMode, startVideo, videoStopped, videoState() {
     if (mode === 'video') { userMuted = video?.muted?.() ?? userMuted; syncVolume(); label.textContent = video?.playing() ? window.RadioI18n.t("ui.fb7accfff8c6") : window.RadioI18n.t("ui.239c064e0d40"); sync(); syncProgress(); }
   }};
   window.setInterval(() => { if (mode === 'video') { userMuted = video?.muted?.() ?? userMuted; syncVolume(); syncProgress(); } }, 500);

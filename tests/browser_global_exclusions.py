@@ -12,6 +12,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support import open_page
+
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
     os.environ["DATABASE_URL"] = f"sqlite:///{directory}/browser.db"
@@ -84,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                 # Existing personal exclusions remain personal after login.
                 admin_context.add_init_script("""localStorage.setItem('radio-hidden-tracks-v1',
                     JSON.stringify([{artist:'Artist', title:'Personal'}]));""")
-                visitor.goto(base)
+                visitor.goto(base + "/classement")
                 expect(visitor.locator(".podium-card")).to_have_count(3)
                 visitor.locator(".podium-detail").filter(has_text="Personal").click()
                 visitor.get_by_role("button", name="Masquer pour moi", exact=True).click()
@@ -97,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                     admin.evaluate("fetch('/api/admin/exclusions').then(r => r.json())")["items"]
                     == []
                 )
-                admin.locator(".sidebar nav").get_by_role("link", name="Classements").click()
+                open_page(admin, "/classement")
                 expect(admin.locator(".podium-card")).to_have_count(2)
                 admin.locator(".podium-detail").filter(has_text="Global").click()
                 admin.get_by_role("button", name="Masquer pour tous", exact=True).click()
@@ -170,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix="radio-global-browser-") as directory:
                 admin.locator('[name="token"]').fill("browser-test-only")
                 admin.get_by_role("button", name="Ouvrir l’administration").click()
                 expect(admin.locator("#admin-workspace")).to_be_visible()
-                admin.locator(".sidebar nav").get_by_role("link", name="Stats", exact=True).click()
+                open_page(admin, "/stats")
                 admin.locator('[data-metric="genres"] > summary').click()
                 admin.locator('[data-metric="repetitions"] > summary').click()
                 genre_status = '[data-metric="genres"] [role="status"]'

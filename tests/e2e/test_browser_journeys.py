@@ -15,7 +15,7 @@ HELPERS = {"browser_prepared"}  # Imported by scenarios, not a journey.
 
 
 def test_every_scenario_is_run():
-    assert len(SCENARIOS) - len(HELPERS) >= 21
+    assert len(SCENARIOS) - len(HELPERS) >= 22
 
 
 @pytest.mark.parametrize("scenario", [s for s in SCENARIOS if s not in HELPERS])

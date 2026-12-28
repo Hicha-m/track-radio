@@ -126,7 +126,7 @@ window.YT={Player:function(frame,options){
                 page = context.new_page()
                 errors = []
                 page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
-                page.goto(base + "/")
+                page.goto(base + "/classement")
                 page.locator(".podium-detail").first.click()
                 expect(page.locator(".preview-entry .youtube-button")).to_have_count(1)
                 expect(page.locator(".catalog-platforms .youtube-button")).to_have_count(0)

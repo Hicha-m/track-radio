@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support import play_station
+
 
 def silence(seconds):
     output = io.BytesIO()
@@ -139,7 +141,7 @@ with tempfile.TemporaryDirectory(prefix="radio-preview-sequence-") as directory:
                 errors = []
                 page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
 
-                def reset(path="/", page=page, requests=requests):
+                def reset(path="/classement", page=page, requests=requests):
                     page.goto(base + path)
                     page.wait_for_function("() => Boolean(window.RadioPlayer)")
                     requests.clear()
@@ -172,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix="radio-preview-sequence-") as directory:
                     playing(title)
 
                 def start_radio(index=1, page=page):
-                    page.locator(f'.station-play[data-id="{index}"]').click()
+                    play_station(page, index)
                     page.wait_for_function("""() => {
                         const a=document.querySelector('#radio-player');
                         return !a.paused && !a.muted;

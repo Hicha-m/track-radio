@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app/static/logo.svg" width="72" height="72" alt="Logo Radio Tracker">
+  <img src="app/static/logo.svg" width="72" height="72" alt="Logo track-radio">
 </p>
 
-<h1 align="center">Radio Tracker</h1>
+<h1 align="center">track-radio</h1>
 
 <p align="center">La musique, au fil des ondes.<br>Suivez les titres diffusés, explorez votre catalogue et écoutez vos radios.</p>
 
@@ -15,9 +15,9 @@
   <img src="https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose">
 </p>
 
-![Radio Tracker : classement musical en thème sombre et lecteur d’extrait](docs/capture.png)
+![track-radio : classement musical en thème sombre et lecteur d’extrait](docs/capture.png)
 
-Radio Tracker collecte les **métadonnées** des radios et conserve leurs passages pour proposer classements, recherches et statistiques. L’écoute utilise directement les flux officiels et les extraits des fournisseurs : le serveur ne stocke et ne redistribue aucun audio.
+track-radio collecte les **métadonnées** des radios et conserve leurs passages pour proposer classements, recherches et statistiques. L’écoute utilise directement les flux officiels et les extraits des fournisseurs : le serveur ne stocke et ne redistribue aucun audio.
 
 [Découvrir les fonctions](#fonctionnalités) · [Démarrer](#démarrage-rapide) · [Configurer](#configuration) · [Tester](#développement-et-tests) · [Guide technique](docs/guide-technique.md)
 
@@ -27,13 +27,15 @@ Radio Tracker collecte les **métadonnées** des radios et conserve leurs passag
 
 | Espace | Ce que vous pouvez faire |
 | --- | --- |
-| **Classements** | Explorer les titres les plus diffusés par radio et par période, avec pochettes et extraits. |
-| **Radios** | Rechercher les stations et les annexes Skyrock dans un catalogue dédié, tout en conservant les radios habituelles sur l’accueil. |
+| **Accueil** | Choisir une radio sur le cadran, voir ce qui passe, les titres qui montent et les nouveautés de la semaine. |
+| **Classement** | Explorer les titres les plus diffusés par radio et par période, avec les places gagnées ou perdues ; les antennes locales de Skyrock comptent une seule fois par défaut. |
+| **Radios** | Rechercher les stations et les annexes Skyrock dans un catalogue dédié ; ouvrir la fiche d’une radio, son top et ses titres passés, ou comparer deux radios. |
+| **Ma musique** | Garder favoris et sélections sur l’appareil, être prévenu quand un favori passe, tant que le site reste ouvert. |
 | **Recherche** | Filtrer l’historique par titre, artiste, station, dates et fréquence ; retrouver un morceau avec la recherche rapide. |
 | **Fiche musicale** | Consulter la version choisie, les métadonnées, les paroles, la provenance des informations et les derniers passages. |
 | **Statistiques** | Comparer répétitions, diversité, genres, recoupements et décalages entre radios. |
 | **Export** | Choisir périmètre, filtres, nombre de résultats et champs ; télécharger en CSV ou JSON. |
-| **Administration** | Piloter les radios, vérifier le catalogue et prévisualiser les corrections de diffusions dans des pages dédiées. |
+| **Administration** | Trier ce qui est de la musique ou pas, piloter les radios, vérifier le catalogue et prévisualiser les corrections de diffusions dans des pages dédiées. |
 
 L’interface s’adapte au mobile et à l’ordinateur, en **clair ou sombre**. Le bandeau commun pilote radio, extraits et vidéos YouTube ; la navigation interne conserve la lecture et le mini-lecteur vidéo. La radio reste connectée en sourdine pendant les extraits et vidéos. Les réglages proposent le français et l’anglais ; une page de supervision suit les workers et le quota YouTube.
 
@@ -74,11 +76,16 @@ Ouvrez **http://127.0.0.1:8080**. Les données persistent dans le volume `radio_
 
 | Adresse | Usage |
 | --- | --- |
-| `/` | Classements et écoute des radios |
+| `/` | Accueil : écoute des radios, titres qui montent, nouveautés |
+| `/classement` | Classement par période et par radio |
+| `/radios` · `/radio?station_id=` | Catalogue et fiche d’une radio |
+| `/comparer` | Deux radios côte à côte |
+| `/ma-musique` | Favoris, sélections et alertes de l’appareil |
 | `/recherche` | Recherche avancée et historique |
 | `/stats` | Statistiques musicales |
 | `/admin` | Connexion administrateur |
 | `/admin/dashboard` | Vue d’ensemble administrative |
+| `/admin/musique` | Musique ou pas : titres à trier |
 | `/admin/radios` · `/admin/diffusions` | Collecte et gestion des passages |
 | `/admin/catalogue` · `/admin/exclusions` | Versions, métadonnées et masquages |
 | `/docs` | Documentation interactive de l’API |

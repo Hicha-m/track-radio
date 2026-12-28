@@ -132,7 +132,7 @@ def test_catalogue_contains_annexes_only_on_directory(db, client):
     directory = client.get("/radios").text
     from bs4 import BeautifulSoup
 
-    assert len(BeautifulSoup(home, "html.parser").select(".station-card")) == 1
+    assert "Skyrock Français" not in BeautifulSoup(home, "html.parser").select_one("main").text
     assert len(BeautifulSoup(directory, "html.parser").select(".station-card")) == 2
 
 

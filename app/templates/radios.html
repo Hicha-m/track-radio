@@ -1,0 +1,12 @@
+<div class="page-heading"><h1>{{ t('ui.745a8ec30dfa') }}</h1></div>
+<section class="radio-section" aria-labelledby="radios-title">
+  <h2 id="radios-title" class="sr-only">{{ t('stations.directory') }}</h2>
+  <label class="search-field"><span class="sr-only">{{ t('stations.search') }}</span>{{ icon('search', asset_version) }}<input id="station-search" type="search" autocomplete="off" placeholder="{{ t('stations.search') }}" aria-controls="station-directory"></label>
+  <p id="station-search-status" class="hint" role="status" aria-live="polite"></p>
+  <div id="station-directory" class="stations">
+    {% for station in home_stations %}{% include 'station_card.html' %}{% else %}{% if not stations %}<p class="empty">{{ t('ui.08c3aa9a1c12') }}</p>{% endif %}{% endfor %}
+    {% if home_stations|length < stations|length %}<h2 class="stations-group">{{ t('stations.skyrock') }}</h2>
+    {% for station in stations if station not in home_stations %}{% include 'station_card.html' %}{% endfor %}{% endif %}
+  </div>
+  <a class="button" href="/comparer">{{ icon('swap', asset_version) }}{{ t('compare.open') }}</a>
+</section>

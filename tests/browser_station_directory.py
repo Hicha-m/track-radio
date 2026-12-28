@@ -56,8 +56,7 @@ with tempfile.TemporaryDirectory(prefix="radio-directory-full-") as folder:
                 target.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(target / f"radios-26-{width}.png"))
                 page.evaluate("window.RadioNavigation.go('/')")
-                expect(page.locator("#chart-list")).to_be_visible()
-                expect(page.locator(".station-card:visible")).to_have_count(9)
+                expect(page.locator(".tuner-station")).to_have_count(9)
                 assert not errors, errors
                 context.close()
                 print(

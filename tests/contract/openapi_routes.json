@@ -20,6 +20,9 @@
  "GET /admin/exclusions": [
   "query:station_id"
  ],
+ "GET /admin/musique": [
+  "query:station_id"
+ ],
  "GET /admin/radios": [
   "query:station_id"
  ],
@@ -109,6 +112,31 @@
  ],
  "GET /api/catalog/{key}/youtube/state": [
   "path:key!"
+ ],
+ "GET /api/discover/compare": [
+  "query:exclusions",
+  "query:station_a!",
+  "query:station_b!"
+ ],
+ "GET /api/discover/home": [
+  "query:exclusions"
+ ],
+ "GET /api/discover/last": [
+  "query:exclusions",
+  "query:tracks!"
+ ],
+ "GET /api/discover/movement": [
+  "query:exclusions",
+  "query:period",
+  "query:station_ids"
+ ],
+ "GET /api/discover/station": [
+  "query:exclusions",
+  "query:station_id!"
+ ],
+ "GET /api/discover/track": [
+  "query:exclusions",
+  "query:track_id!"
  ],
  "GET /api/exclusions/revision": [],
  "GET /api/explore": [
@@ -225,7 +253,19 @@
  ],
  "GET /api/version": [],
  "GET /assets/application.js": [],
+ "GET /classement": [
+  "query:station_id"
+ ],
+ "GET /comparer": [
+  "query:station_id"
+ ],
  "GET /health": [],
+ "GET /ma-musique": [
+  "query:station_id"
+ ],
+ "GET /radio": [
+  "query:station_id"
+ ],
  "GET /radios": [
   "query:station_id"
  ],

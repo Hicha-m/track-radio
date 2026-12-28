@@ -61,3 +61,34 @@ def collect(radio, artist, title, body=None):
             return await worker.collect_station(radio, client)
 
     return asyncio.run(run())
+
+
+def open_page(page, path):
+    """Follow the visible navigation: sidebar on a computer, bottom tabs on a phone."""
+    link = page.locator(f'.sidebar a[href="{path}"]:visible, .tabbar a[href="{path}"]:visible')
+    if not link.count() and path == "/recherche":
+        page.locator(".search-shortcut").click()
+        link = page.locator('.music-search-dialog a[href="/recherche"]')
+    elif not link.count() and "/admin" in page.url:
+        page.locator('.side-nav a[href="/"]:visible, .tabbar a[href="/"]:visible').click()
+        page.wait_for_url(lambda url: "/admin" not in url)
+        return open_page(page, path)
+    elif not link.count():
+        page.locator('.tabbar a[href="/classement"]').click()
+        link = page.locator(f'#page-content a[href="{path}"]')
+    link.first.click()
+
+
+def play_station(page, index=1):
+    """Start a station from its own page, then come back to the ranking: playback goes on."""
+    page.evaluate("window.RadioNavigation.go('/radios')")
+    page.locator(f'.station-play[data-id="{index}"]').click()
+    page.evaluate("window.RadioNavigation.go('/classement')")
+    page.locator("#chart-list[aria-busy=false]").wait_for(state="attached")
+
+
+def set_volume(page, value):
+    """The slider is hidden on a phone, where the device's own buttons set the volume."""
+    page.locator("#player-volume").evaluate(
+        "(e, value) => { e.value = value; e.dispatchEvent(new Event('input')); }", value
+    )

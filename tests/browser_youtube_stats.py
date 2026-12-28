@@ -13,6 +13,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support import open_page, play_station
+
 with tempfile.TemporaryDirectory(prefix="radio-youtube-stats-") as directory:
     os.environ["DATABASE_URL"] = f"sqlite:///{directory}/test.db"
     os.environ["ADMIN_TOKEN"] = "browser-test-only"
@@ -144,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix="radio-youtube-stats-") as directory:
                 page = context.new_page()
                 errors = []
                 page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
-                page.goto(base + "/")
+                page.goto(base + "/classement")
                 page.locator(".podium-detail").first.click()
                 expect(page.locator(".catalog-platforms")).to_be_visible()
                 page.locator(".catalog-platforms summary").click()
@@ -214,7 +216,7 @@ with tempfile.TemporaryDirectory(prefix="radio-youtube-stats-") as directory:
                 page.wait_for_function('() => !document.querySelector("#excerpt-player").paused')
                 page.locator("#excerpt-player").evaluate("a=>a.currentTime=a.duration-.05")
                 expect(page.locator("#playback-label")).to_have_text("Extrait terminé")
-                page.locator('.station-play[data-id="1"]').click()
+                play_station(page)
                 page.wait_for_function('() => !document.querySelector("#radio-player").paused')
                 page.evaluate(
                     "()=>window.RadioPlayer.preview("
@@ -249,9 +251,7 @@ with tempfile.TemporaryDirectory(prefix="radio-youtube-stats-") as directory:
                     "e=>e.scrollWidth<=e.clientWidth"
                 )
                 page.keyboard.press("Escape")
-                if width <= 760:
-                    page.locator("#mobile-nav-toggle").click()
-                page.locator('.sidebar a[href="/stats"]').click()
+                open_page(page, "/stats")
                 expect(page.locator("#stats-summary-cards article")).to_have_count(4)
                 expect(
                     page.locator("#stats-summary-cards article").nth(0).locator("strong")

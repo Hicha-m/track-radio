@@ -1,96 +1,64 @@
+{% from 'macros.html' import icon, mark, section_heading, station_logo %}
+{% set admin_mode = page.startswith('/admin') and page != '/admin' %}
+{% set titles = {'/': t('app.home'), '/classement': t('app.chart'), '/radios': t('ui.745a8ec30dfa'), '/stats': t('ui.b4a7365740ef'), '/recherche': t('ui.a12b73cf58da'), '/ma-musique': t('app.library'), '/comparer': t('compare.open')} %}
 <!doctype html>
 <html lang="{{ language }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#fa243c">
-  <title>{{ t('ui.745a8ec30dfa') if page == '/radios' else t('ui.b4a7365740ef') if page == '/stats' else t(admin_title) if page.startswith('/admin') else t('ui.a12b73cf58da') if is_search else t('ui.417b18ec649c') }} {{ t('ui.db1c12425501') }}</title>
-  <meta name="application-name" content="Radio Tracker">
+  <meta name="theme-color" content="#111214">
+  <title>{{ selected_station.name if page == '/radio' else t(admin_title) if page.startswith('/admin') else titles.get(page, '') }} {{ t('ui.db1c12425501') }}</title>
+  <meta name="application-name" content="track-radio">
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg?v={{ asset_version }}">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v={{ asset_version }}">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v={{ asset_version }}">
   <script id="i18n-catalog" type="application/json">{{ translations | tojson }}</script>
   <script id="i18n-fallback" type="application/json">{{ french_translations | tojson }}</script>
+  <link rel="preload" href="/static/fonts/hanken-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
+  <link rel="stylesheet" href="/static/design.css?v={{ asset_version }}">
   <script defer src="/assets/application.js?v={{ asset_version }}"></script>
 </head>
 <body data-asset-version="{{ asset_version }}">
-  <button id="mobile-nav-toggle" class="mobile-nav-toggle" type="button" aria-controls="mobile-navigation" aria-haspopup="dialog">☰ <span>{{ t('ui.3db65f8c2a7d') }}</span></button>
-  <dialog id="mobile-navigation" aria-labelledby="mobile-nav-title"><div class="mobile-nav-heading"><h2 id="mobile-nav-title">{{ t('ui.3db65f8c2a7d') }}</h2><button type="button" id="mobile-nav-close" class="text-button">{{ t('ui.711e5f2e198d') }}</button></div></dialog>
+  <a class="skip-link" href="#page-content">{{ t('app.skip') }}</a>
   <aside class="sidebar">
-    <a class="brand" href="/"><img class="brand-mark" src="/static/logo.svg?v={{ asset_version }}" width="36" height="36" alt=""> Radio Tracker</a>
-    <button class="search-shortcut" type="button" data-open-search><span aria-hidden="true">⌕</span> {{ t('ui.2cc0068baef8') }} <kbd>⌘ K</kbd></button>
-    <p class="nav-label">{{ t('ui.3e7ee5c3288c') }}</p>
-    <nav aria-label="{{ t("ui.4ea15f9a0d37") }}">
-      <a href="/" class="nav-item {{ 'active' if page == '/' else '' }}" {% if page == '/' %}aria-current="page"{% endif %}><span aria-hidden="true">▥</span> {{ t('ui.417b18ec649c') }}</a>
-      <a href="/radios" class="nav-item {{ 'active' if page == '/radios' else '' }}" {% if page == '/radios' %}aria-current="page"{% endif %}><span aria-hidden="true">◉</span> {{ t('ui.745a8ec30dfa') }}</a>
-      <a href="/recherche" class="nav-item {{ 'active' if is_search else '' }}" {% if is_search %}aria-current="page"{% endif %}><span aria-hidden="true">⌕</span> {{ t('ui.1d3312d846c8') }}</a>
-      <a href="/stats" class="nav-item {{ 'active' if page == '/stats' else '' }}" {% if page == '/stats' %}aria-current="page"{% endif %}><span aria-hidden="true">▤</span> {{ t('ui.b4a7365740ef') }}</a>
-      {% if page.startswith('/admin') %}<a href="/admin/dashboard" class="nav-item active" aria-current="page"><span aria-hidden="true">⚙</span> {{ t('ui.4b42c6690ebe') }}</a>{% endif %}
+    <a class="brand" href="/">{{ mark() }}track-radio</a>
+    <nav class="side-nav" aria-label="{{ t("ui.4ea15f9a0d37") }}">
+      {% set current = '/radios' if page == '/radio' else page %}
+      {% if admin_mode %}
+      <span class="tag">{{ t('ui.4b42c6690ebe') }}</span>
+      {% for path, symbol, label in [('/admin/dashboard', 'home', t('ui.ac0e5fc936ad')), ('/admin/musique', 'tag', t('review.title')), ('/admin/radios', 'radio', t('ui.745a8ec30dfa')), ('/admin/diffusions', 'clock', t('ui.31467004fcea')), ('/admin/catalogue', 'list', t('ui.103451395067')), ('/admin/exclusions', 'shield', t('ui.fcc9f1f92978')), ('/admin/workers', 'pulse', t('ui.70b7011b3ce0'))] %}
+      <a href="{{ path }}" class="nav-item {{ 'active' if page == path else '' }}" {% if page == path %}aria-current="page"{% endif %}>{{ icon(symbol, asset_version) }}{{ label }}</a>
+      {% endfor %}
+      <a href="/" class="nav-item">{{ icon('back', asset_version) }}{{ t('app.back_to_site') }}</a>
+      {% else %}
+      {% for path, symbol, label in [('/', 'home', t('app.home')), ('/classement', 'chart', t('app.chart')), ('/radios', 'radio', t('ui.745a8ec30dfa')), ('/ma-musique', 'heart', t('app.library')), ('/recherche', 'search', t('ui.a12b73cf58da')), ('/stats', 'spark', t('ui.b4a7365740ef')), ('/comparer', 'swap', t('compare.short'))] %}
+      <a href="{{ path }}" class="nav-item {{ 'active' if current == path else '' }}" {% if current == path %}aria-current="page"{% endif %}>{{ icon(symbol, asset_version) }}{{ label }}</a>
+      {% endfor %}
+      {% endif %}
     </nav>
-
   </aside>
   <div class="workspace">
-    <header class="topbar"><span>{{ t('ui.39f6017ab767') }}</span><div class="topbar-actions"><span id="admin-session-controls" hidden><a href="/admin/dashboard">{{ t('ui.ac0e5fc936ad') }}</a><button type="button" class="text-button" data-admin-logout>{{ t('ui.fb5f9e92c1ae') }}</button></span><button id="listening-settings-toggle" type="button" aria-label="{{ t("ui.86b17cd1fcce") }}" title="{{ t("ui.86b17cd1fcce") }}">⚙</button><button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false" hidden><span aria-hidden="true">☾</span> {{ t('ui.edd937663dfa') }}</button></div></header>
-    <main id="page-content">
-      {% if page == '/stats' %}
-      {% include 'stats.html' %}
-      {% elif page.startswith('/admin') %}
-      {% include 'admin.html' %}
-      {% else %}
-      {% if page == '/radios' %}
-      <div class="page-heading"><h1>{{ t('ui.745a8ec30dfa') }}</h1><p>{{ t('stations.directory') }}</p></div>
-      <section class="radio-section" aria-labelledby="radios-title"><h2 id="radios-title">{{ t('ui.bdfca49443da') }}</h2>
-      <label class="station-search-label" for="station-search">{{ t('stations.search') }}</label><input id="station-search" type="search" autocomplete="off" aria-controls="station-directory">
-      <p id="station-search-status" role="status" aria-live="polite"></p>
+    <header class="topbar"><a class="brand topbar-brand" href="/">{{ mark() }}track-radio</a><button class="search-shortcut" type="button" data-open-search>{{ icon('search', asset_version) }}<span>{{ t('ui.2cc0068baef8') }}</span><kbd>Ctrl K</kbd></button><div class="topbar-actions"><span id="admin-session-controls" hidden><a href="/admin/dashboard">{{ t('ui.4b42c6690ebe') }}</a><button type="button" class="text-button" data-admin-logout>{{ t('ui.fb5f9e92c1ae') }}</button></span><button id="listening-settings-toggle" class="icon-button" type="button" aria-label="{{ t('app.settings') }}" title="{{ t('app.settings') }}">{{ icon('gear', asset_version) }}</button></div></header>
+    <main id="page-content" tabindex="-1">
+      {% if page == '/stats' %}{% include 'stats.html' %}
+      {% elif page.startswith('/admin') %}{% include 'admin.html' %}
+      {% elif page == '/classement' %}{% include 'charts.html' %}
+      {% elif page == '/radios' %}{% include 'radios.html' %}
+      {% elif page == '/radio' %}{% include 'radio.html' %}
+      {% elif page == '/ma-musique' %}{% include 'library.html' %}
+      {% elif page == '/comparer' %}{% include 'compare.html' %}
       {% elif is_search %}
-      <div class="page-heading"><span class="eyebrow">{{ t('ui.7378ec610dcc') }}</span><h1>{{ t('ui.1d3312d846c8') }}</h1><p>{{ t('ui.3207294e6d3b') }}</p></div>
+      <div class="page-heading"><h1>{{ t('ui.1d3312d846c8') }}</h1><p>{{ t('ui.3207294e6d3b') }}</p></div>
       {% include 'search.html' %}
-      {% else %}
-      <div class="page-heading"><span class="eyebrow">{{ t('ui.c81e39cd92ce') }}</span><h1>{{ t('ui.417b18ec649c') }}</h1><p>{{ t('ui.ea0e0089abd4') }}</p></div>
-      <section class="chart-hero" aria-label="{{ t("ui.a5b3350100d3") }}">
-        <div class="hero-copy"><span class="hero-kicker">{{ t('ui.daf921edc2d6') }}</span><h2>{{ t('ui.75433a0923b2') }} <br>{{ t('ui.711750a8c91e') }}</h2><p>{{ t('ui.11b3de016a21') }}<br>{{ t('ui.bde06765e7ac') }}</p><a class="hero-button" href="#classement">{{ t('ui.8c2aa497bc78') }} <span aria-hidden="true">↓</span></a></div>
-        <div class="hero-art" aria-hidden="true"><div class="record"><div class="record-label">{{ t('ui.aa3a05d9d57c') }}<br><b>hits.</b><span>{{ t('ui.c4498cb67100') }}</span></div></div><span class="art-caption">{{ t('ui.f5c5ca86b54d') }}</span></div>
-      </section>
-      <section id="classement" class="chart-section" aria-labelledby="chart-title">
-        <div class="section-heading"><div><h2 id="chart-title">{{ t('ui.ab355f8d8afd') }}</h2><p id="chart-subtitle">{{ t('ui.42d61b1ed6f9') }}</p></div><span class="update-badge"><span class="live-dot"></span> {{ t('ui.ab1d0e30cf2b') }}</span></div>
-        <details id="chart-controls" class="chart-controls" open><summary>{{ t('ui.3b4910be09e6') }}</summary><form id="chart-filters" class="chart-filters"><div class="period-tabs" role="group" aria-label="{{ t("ui.58b883f75316") }}"><button type="button" data-days="1" aria-pressed="false">{{ t('ui.139dc478b59e') }}</button><button type="button" data-days="7" class="active" aria-pressed="true">{{ t('ui.5ce6303bdc6b') }}</button><button type="button" data-days="30" aria-pressed="false">{{ t('ui.4e9241c2a282') }}</button><button type="button" data-days="all" aria-pressed="false">{{ t('ui.0dd29de4afba') }}</button></div><details class="station-selection"><summary>{{ t('ui.207f7a3adb85') }}</summary><fieldset><legend>{{ t('ui.c63c1a6e201e') }}</legend><p class="hint">{{ t('ui.992d52e13224') }}</p>{% for station in stations %}<label class="checkbox"><input type="checkbox" data-chart-radio value="{{ station.id }}">{{ station.name }}</label>{% endfor %}<button type="button" data-chart-all class="text-button">{{ t('ui.3d7e6d53866b') }}</button></fieldset></details></form>
-        <div class="music-tools"><button type="button" data-open-exclusions>{{ t('ui.ddce6f5b8fc3') }}</button><button type="button" data-open-daily>{{ t("daily.open") }}</button><button type="button" data-open-playlist>{{ t("playlist.open") }}</button><button type="button" data-open-export>{{ t('ui.47fef94d2b0b') }}</button></div>
-        </details><p id="chart-status" class="hint" role="status" aria-live="polite">{{ t('ui.e99216f56f83') }}</p>
-        <!-- chart-initial -->
-        <div id="chart-podium" class="podium"></div>
-        <div id="chart-list" class="chart-list" aria-busy="true"></div>
-        <a class="more-link" href="/recherche?view=tracks&sort=frequency">{{ t('ui.42baf3800dba') }} <span aria-hidden="true">→</span></a>
-      </section>
-      {% set display_stations = home_stations if page == '/' else stations %}
-      <section id="radios" class="radio-section" aria-labelledby="radios-title"><div class="section-heading"><div><h2 id="radios-title">{{ t('ui.bdfca49443da') }}</h2><p>{{ t('ui.937d8cdc0614') }}</p></div><span class="station-count">{{ display_stations|length }} {{ t('ui.74c81f1c313a') }}</span></div>
-      {% endif %}
-      <div id="station-directory" class="stations {{ 'search-stations' if is_search else '' }}">
-      {% for station in display_stations|default(stations) %}
-        <article class="station-card {{ 'selected' if station.id == station_id else '' }}" data-station-id="{{ station.id }}">
-          <div class="station-art">
-            <button class="station-track" type="button" disabled aria-label="{{ t('stations.details', station=station.name) }}"><span class="station-cover-placeholder" aria-hidden="true">♫</span></button>
-            <img class="station-logo" src="/api/stations/{{ station.id }}/artwork" alt="" loading="lazy" referrerpolicy="no-referrer">
-            <button class="station-play" type="button" data-id="{{ station.id }}" data-name="{{ station.name }}" data-url="{{ station.stream_url }}" aria-label="{{ t('stations.listen', station=station.name) }}"><span aria-hidden="true">▶</span></button>
-          </div>
-          <div class="station-copy">
-            <div class="station-heading"><button class="station-history-open" type="button" data-id="{{ station.id }}">{{ station.name }}</button><a class="station-chart" href="/?station_id={{ station.id }}#classement" aria-label="{{ t('stations.chart', station=station.name) }}">↗</a></div>
-            <p class="station-title">{{ t('stations.loading') }}</p><p class="station-artist"></p>
-            <small class="station-now-status"></small>
-            <small class="station-collection"><span class="dot {{ 'on' if station.enabled else '' }}"></span>{{ t('ui.35ffed66baff') if station.enabled else t('ui.96d7591a4125') }}</small>
-            <button class="station-youtube-play" type="button" data-id="{{ station.id }}" data-name="{{ station.name }}" hidden>{{ t('stations.youtube_playlist') }}</button>
-          </div>
-        </article>
-      {% else %}<p class="empty">{{ t('ui.08c3aa9a1c12') }}</p>{% endfor %}
-      </div>
-      {% if not is_search %}</section>{% endif %}
-      {% endif %}
-      <footer>{{ t('ui.cd4b9d77b003') }}<br><span>{{ t('ui.304e11b2a001') }}</span></footer>
+      {% else %}{% include 'home.html' %}{% endif %}
+      <footer>{{ t('ui.304e11b2a001') }}</footer>
     </main>
   </div>
   <dialog id="listening-settings" aria-labelledby="listening-settings-title">
     <button id="listening-settings-close" class="text-button" type="button">{{ t('ui.711e5f2e198d') }}</button>
-    <h2 id="listening-settings-title">{{ t('ui.86b17cd1fcce') }}</h2>
+    <h2 id="listening-settings-title">{{ t('app.settings') }}</h2>
+    <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false" hidden>{{ icon('moon', asset_version, 18) }} {{ t('ui.edd937663dfa') }}</button>
     <label>{{ t('Langue') }}<select id="language-select"><option value="fr">Français</option><option value="en">English</option></select></label>
     <label class="checkbox"><input id="resume-radio-after-preview" type="checkbox" checked>{{ t('ui.67703534ac95') }}</label>
     <label class="checkbox"><input id="autoplay-tracks" type="checkbox" checked>{{ t('playback.autoplay') }}</label>
@@ -102,6 +70,7 @@
     <label class="checkbox"><input id="experimental-radio-youtube" type="checkbox">{{ t('playback.radio_youtube_experimental') }}</label>
     <p class="hint">{{ t('playback.radio_youtube_note') }}</p>
     <p id="resume-radio-target" class="hint"></p>
+    <a class="text-button" href="/admin">{{ t('ui.4b42c6690ebe') }}</a>
   </dialog>
   <section class="player" aria-label="Lecteur radio" data-station-id="{{ station_id or '' }}">
     <div class="player-cover" aria-hidden="true">♫</div><button class="player-copy" type="button" disabled aria-label="{{ t("ui.5e54e23ea65e") }}"><strong id="track-title">{{ t('ui.25759d7d7728') }}</strong><small id="track-artist"></small><span id="player-name">{{ selected_station.name if selected_station else t('ui.7ccf2e7ef3a0') }}</span></button>
@@ -110,8 +79,9 @@
       <button id="player-toggle" aria-keyshortcuts="Space" title="{{ t('player.shortcuts') }}" class="player-toggle" type="button" aria-label="{{ t("ui.ec0a4373089c") }}" disabled><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg></button>
       <span id="playback-label" class="playback-label">{{ t('ui.2ea6b86de560') }}</span>
     </div>
+    <span id="player-favourite" class="player-favourite"></span>
     <div class="player-volume"><button id="player-mute" type="button" aria-label="{{ t("ui.4bda29ddf960") }}" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5Z"/><path class="volume-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path class="mute-slash" d="m16 9 6 6m0-6-6 6"/></svg></button><label><span class="sr-only">{{ t('ui.b10fb966d720') }}</span><input id="player-volume" aria-keyshortcuts="q d" title="{{ t('player.shortcuts') }}" type="range" min="0" max="1" step="0.01" value="1"></label></div>
-    <button id="player-mode-toggle" class="player-mode-toggle" type="button" aria-label="{{ t('player.open_mode') }}" title="{{ t('player.open_mode') }}">⤢</button>
+    <button id="player-mode-toggle" class="player-mode-toggle" type="button" aria-label="{{ t('player.open_mode') }}" title="{{ t('player.open_mode') }}">{{ icon('down', asset_version) }}</button>
     <button id="player-return-radio" class="text-button" type="button" hidden>{{ t('ui.878631682491') }}</button>
     <div id="player-seek" class="player-seek" hidden><time id="player-elapsed">0:00</time><input id="player-progress" type="range" min="0" max="1000" step="1" value="0" aria-label="{{ t("ui.4da115b44f1f") }}"><time id="player-duration">0:00</time></div>
     <span class="player-live"><span class="live-dot"></span> {{ t('ui.c089a4499f41') }}</span>
@@ -122,12 +92,18 @@
     <div class="now-playing-art" aria-hidden="true">♫</div>
     <div class="now-playing-copy"><p id="now-playing-source"></p><h2 id="now-playing-title">{{ t('ui.25759d7d7728') }}</h2><p id="now-playing-artist"></p></div>
     <div class="now-playing-controls" role="group" aria-label="{{ t('player.controls') }}">
-      <button id="now-playing-previous" type="button" aria-label="{{ t('playlist.previous') }}" disabled>‹</button>
+      <button id="now-playing-previous" type="button" aria-label="{{ t('playlist.previous') }}" disabled>{{ icon('back', asset_version) }}</button>
       <button id="now-playing-toggle" class="player-toggle" type="button" aria-label="{{ t('ui.ec0a4373089c') }}" disabled><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg></button>
-      <button id="now-playing-next" type="button" aria-label="{{ t('playlist.next') }}" disabled>›</button>
+      <button id="now-playing-next" type="button" aria-label="{{ t('playlist.next') }}" disabled>{{ icon('next', asset_version) }}</button>
     </div>
+    <div class="now-playing-tools"><button type="button" data-open-sleep>{{ icon('moon', asset_version) }}<span data-sleep-label>{{ t('sleep.title') }}</span></button><button type="button" data-open-alarm>{{ icon('bell', asset_version) }}<span data-alarm-label>{{ t('alarm.title') }}</span></button><button type="button" data-open-current>{{ icon('text', asset_version) }}<span>{{ t('player.sheet') }}</span></button></div>
     <p id="now-playing-status" class="hint" role="status" aria-live="polite"></p>
   </dialog>
+  <nav class="tabbar" aria-label="{{ t('app.tabs') }}">
+    {% if admin_mode %}{% set tabs = [('/admin/dashboard', 'home', t('app.home')), ('/admin/musique', 'tag', t('review.short')), ('/admin/diffusions', 'clock', t('ui.31467004fcea')), ('/', 'back', t('app.site'))] %}
+    {% else %}{% set tabs = [('/', 'home', t('app.home')), ('/classement', 'chart', t('app.chart')), ('/radios', 'radio', t('ui.745a8ec30dfa')), ('/ma-musique', 'heart', t('app.library'))] %}{% endif %}
+    {% for path, symbol, label in tabs %}<a href="{{ path }}" {% if current == path %}aria-current="page"{% endif %}>{{ icon(symbol, asset_version) }}<span>{{ label }}</span></a>{% endfor %}
+  </nav>
   {% include 'export.html' %}
   {% include 'playlists.html' %}
   <p id="navigation-status" class="navigation-status" role="status" hidden></p>

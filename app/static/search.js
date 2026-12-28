@@ -44,7 +44,10 @@
     const results = el('div', '', 'music-search-results');
     const more = el('a', window.RadioI18n.t("ui.cf106469776a"), 'music-search-more');
     more.hidden = true;
-    dialog.append(header, label, status, results, more);
+    const advanced = el('a', window.RadioI18n.t("ui.1d3312d846c8"), 'music-search-more');
+    advanced.href = '/recherche';
+    for (const link of [more, advanced]) link.addEventListener('click', () => dialog.close());
+    dialog.append(header, label, status, results, more, advanced);
     dialog.addEventListener('close', () => {
       scroll = dialog.scrollTop;
       version++;

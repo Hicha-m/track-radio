@@ -90,7 +90,7 @@ window.RadioPlaylists = (() => {
       if (daily) {
         const station = activeScope.station_ids && document.querySelector(`.station-history-open[data-id="${CSS.escape(activeScope.station_ids)}"]`);
         find('scope').textContent = station
-          ? window.RadioI18n.t('daily.station_scope', {date: data.date, station: station.textContent.trim()})
+          ? window.RadioI18n.t('daily.station_scope', {date: data.date, station: station.dataset.name})
           : window.RadioI18n.t('daily.scope', {date: data.date});
       }
       find('status').textContent = rows.length ? t('ready', {count: rows.length}) : t('empty');
@@ -236,6 +236,7 @@ window.RadioPlaylists = (() => {
   document.addEventListener('click', event => { if (event.target.closest('[data-open-playlist]')) open(); else if (event.target.closest('[data-open-daily]')) open(true); });
   return {
     configure(value) { const query = new URLSearchParams(value); scope = {}; for (const key of ['since', 'until']) if (query.has(key)) scope[key] = query.get(key); scope.station_ids = query.get('station_ids') || query.get('station_id') || ''; },
+    openDaily() { return open(true); },
     openStation(stationId) { return open(true, {station_ids: String(stationId)}); },
     navigationState() { return {previous: Boolean(panel?.open && cursor > 0), next: Boolean(panel?.open && cursor >= 0 && cursor < playQueue.length - 1)}; },
     previous() { if (panel?.open && cursor > 0) { playQueueIds = new Set(); void playAt(cursor - 1, generation); } },

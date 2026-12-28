@@ -1,0 +1,48 @@
+<section class="tuner" aria-labelledby="tuner-title">
+  <div class="tuner-scroll"><div class="tuner-band">
+    <div class="tuner-stations" role="group" aria-label="{{ t('home.choose') }}">
+      {% for station in home_stations %}
+      <button type="button" class="tuner-station" data-tune="{{ station.id }}" data-name="{{ station.name }}" data-url="{{ station.stream_url }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ station_logo(station) }}<span>{{ station.name }}</span></button>
+      {% endfor %}
+    </div>
+    <div class="dial" aria-hidden="true"><span class="dial-needle"></span></div>
+  </div></div>
+  {% if home_stations %}
+  <div class="tuner-now">
+    <button type="button" class="tuner-cover" disabled><span class="cover-letter" aria-hidden="true">♫</span></button>
+    <div class="tuner-copy" aria-live="polite">
+      <p id="tuner-status">{{ t('stations.loading') }}</p>
+      <h1 id="tuner-title">{{ home_stations[0].name }}</h1>
+      <p id="tuner-artist"></p>
+    </div>
+    <div class="tuner-actions">
+      <button type="button" class="station-play tuner-play" data-id="{{ home_stations[0].id }}" data-name="{{ home_stations[0].name }}" data-url="{{ home_stations[0].stream_url }}"><span aria-hidden="true">▶</span><span id="tuner-play-label">{{ t('stations.listen', station=home_stations[0].name) }}</span></button>
+      <span id="tuner-favourite"></span>
+      <a id="tuner-history" class="button" href="/radio?station_id={{ home_stations[0].id }}" aria-label="{{ t('stations.history_of', station=home_stations[0].name) }}">{{ icon('clock', asset_version) }}<span class="wide-only">{{ t('stations.past') }}</span></a>
+    </div>
+  </div>
+  {% else %}<h1 id="tuner-title">{{ t('app.home') }}</h1><p class="empty">{{ t('ui.08c3aa9a1c12') }}</p>{% endif %}
+</section>
+<section class="page-section" aria-labelledby="rising-title" id="home-rising" hidden>
+  {{ section_heading(t('home.rising'), 'rising-title', '/classement', t('home.see_all'), asset_version) }}
+  <ul class="shelf" id="rising-list"></ul>
+</section>
+<div class="split">
+  <section class="page-section" aria-labelledby="top-title">
+    {{ section_heading(t('home.top'), 'top-title', '/classement', t('app.chart'), asset_version) }}
+    <!-- chart-initial -->
+    <ol class="rows" id="home-top"></ol>
+    <p class="hint" id="home-top-status" role="status"></p>
+  </section>
+  <div class="stack">
+    <section class="page-section" aria-labelledby="home-favourites-title" id="home-favourites" hidden>
+      {{ section_heading(t('home.favourites'), 'home-favourites-title', '/ma-musique', t('app.library'), asset_version) }}
+      <ul class="rows" id="home-favourites-list"></ul>
+    </section>
+    <button type="button" class="feature-card" data-open-daily>{{ icon('list', asset_version, 28) }}<span><b>{{ t('home.daily') }}</b><small>{{ t('home.daily_note') }}</small></span>{{ icon('next', asset_version) }}</button>
+    <section class="page-section" aria-labelledby="fresh-title" id="home-fresh" hidden>
+      {{ section_heading(t('home.fresh'), 'fresh-title') }}
+      <ul class="rows" id="fresh-list"></ul>
+    </section>
+  </div>
+</div>

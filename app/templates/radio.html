@@ -1,0 +1,20 @@
+<div id="station-page" data-station-id="{{ selected_station.id }}" data-station-name="{{ selected_station.name }}">
+  <a class="back-link" href="/radios">{{ icon('back', asset_version) }}{{ t('stations.directory_back') }}</a>
+  <header class="station-hero">{{ station_logo(selected_station) }}<div><h1>{{ selected_station.name }}</h1><p id="station-now" role="status">{{ t('stations.loading') }}</p></div></header>
+  <div class="actions"><button type="button" class="station-play button primary" data-id="{{ selected_station.id }}" data-name="{{ selected_station.name }}" data-url="{{ selected_station.stream_url }}"><span aria-hidden="true">▶</span><span>{{ t('stations.live') }}</span></button>
+    <button type="button" class="button" data-favourite-station="{{ selected_station.id }}" aria-pressed="false">{{ icon('heart', asset_version) }}<span>{{ t('favourites.radio') }}</span></button>
+    <a class="button" href="/comparer?a={{ selected_station.id }}">{{ icon('swap', asset_version) }}{{ t('compare.short') }}</a></div>
+  <dl class="figures" id="station-figures"></dl>
+  <div class="split">
+    <div class="stack">
+      <section class="card" aria-labelledby="what-title">
+        <h2 id="what-title">{{ t('what.title') }}</h2><p class="hint">{{ t('what.note') }}</p>
+        <div class="what-day"><div class="chips" role="group" aria-label="{{ t('what.day') }}"><button type="button" class="chip" data-day="0" aria-pressed="true">{{ t('what.today') }}</button><button type="button" class="chip" data-day="1" aria-pressed="false">{{ t('what.yesterday') }}</button></div><label><span class="sr-only">{{ t('what.date') }}</span><input type="date" id="what-date"></label></div>
+        <label class="what-time"><span>{{ t('what.time') }}</span><output id="what-clock"></output><input id="what-dial" type="range" min="0" max="1439" step="1"></label>
+        <ul class="rows" id="what-result" aria-live="polite"></ul>
+      </section>
+      <section class="page-section" aria-labelledby="timeline-title"><div class="section-heading"><h2 id="timeline-title">{{ t('stations.timeline') }}</h2></div><p id="timeline-status" class="hint" role="status"></p><ol class="rows timeline" id="timeline"></ol><button type="button" class="button" id="timeline-more" hidden>{{ t('stations.history_more') }}</button></section>
+    </div>
+    <section class="page-section" aria-labelledby="station-top-title">{{ section_heading(t('stations.top'), 'station-top-title', '/classement?station_id=' ~ selected_station.id, t('ui.417b18ec649c'), asset_version) }}<ol class="rows" id="station-top"></ol></section>
+  </div>
+</div>

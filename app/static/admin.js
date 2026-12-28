@@ -239,7 +239,7 @@ window.RadioPages = window.RadioPages || {};
     function destination() {
       try {
         const next = new URL(new URLSearchParams(location.search).get('next') || '/admin/dashboard', location.origin);
-        if (next.origin === location.origin && ['/admin/dashboard', '/admin/radios', '/admin/diffusions', '/admin/catalogue', '/admin/exclusions', '/admin/workers'].includes(next.pathname)) return next.pathname + next.search;
+        if (next.origin === location.origin && ['/admin/dashboard', '/admin/radios', '/admin/diffusions', '/admin/musique', '/admin/catalogue', '/admin/exclusions', '/admin/workers'].includes(next.pathname)) return next.pathname + next.search;
       } catch (_) { /* An invalid return URL falls back to the dashboard. */ }
       return '/admin/dashboard';
     }
@@ -557,7 +557,7 @@ window.RadioPages = window.RadioPages || {};
       displaySession();
       if (!window.RadioAdmin.authenticated() || controller.signal.aborted) return;
       status.textContent = '';
-      const loads = {workers, dashboard: overview, radios, catalogue, diffusions: () => Promise.all([radios(), broadcasts()]), exclusions: loadExclusions};
+      const loads = {musique: () => window.RadioMusicReview.mount(root.querySelector('#music-review')), workers, dashboard: overview, radios, catalogue, diffusions: () => Promise.all([radios(), broadcasts()]), exclusions: loadExclusions};
       try { await loads[view](); }
       catch (error) { if (error.name !== 'AbortError') status.textContent = error.message; }
     }

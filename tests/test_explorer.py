@@ -148,7 +148,7 @@ def test_text_search_sorts_by_actual_date_for_backfilled_plays(client, history, 
 
 
 def test_search_has_dedicated_page_and_preserves_explorer(client):
-    home = client.get("/").text
+    home = client.get("/classement").text
     assert 'id="chart-filters"' in home
     assert 'id="chart-list"' in home
     assert 'id="explorer-form"' not in home

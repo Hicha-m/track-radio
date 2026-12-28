@@ -5,11 +5,15 @@ const controls = document.querySelector('#chart-controls');
 const compact = window.matchMedia('(max-width: 760px)');
 const resizeControls = () => { controls.open = !compact.matches; };
 resizeControls(); compact.addEventListener('change', resizeControls);
+const once = document.querySelector('#skyrock-once');
 const radioChoices = [...document.querySelectorAll('[data-chart-radio]')];
 const initial = new URLSearchParams(location.search);
+if (once) once.checked = !initial.has('toutes');
 const initialIds = (initial.get('station_ids') || initial.get('station_id') || '').split(',');
 radioChoices.forEach(input => { input.checked = initialIds.includes(input.value); });
-function selectedIds() { return radioChoices.filter(input => input.checked).map(input => input.value).sort((a, b) => Number(a) - Number(b)); }
+const chosenIds = () => radioChoices.filter(input => input.checked).map(input => input.value).sort((a, b) => Number(a) - Number(b));
+// Without a choice, Skyrock's local antennas are left out: they repeat Skyrock.
+function selectedIds() { const ids = chosenIds(); return ids.length || !once?.checked ? ids : once.dataset.stations.split(',').sort((a, b) => Number(a) - Number(b)); }
 function stationParams(params) {
   const ids = selectedIds();
   if (ids.length === 1) params.set('station_id', ids[0]);
@@ -36,21 +40,6 @@ function node(tag, text = '', className = '') {
   result.className = className;
   return result;
 }
-function cover(track, rank, large = false) {
-  const art = node('div', '', `cover cover-${(rank - 1) % 6}`);
-  art.setAttribute('aria-hidden', 'true');
-  art.append(node('span', (track.artist || track.title).trim().slice(0, 2).toUpperCase(), 'cover-initials'));
-  if (track.metadata?.cover_url) {
-    const image = node('img', '', 'cover-image');
-    image.src = track.metadata.cover_url;
-    image.alt = '';
-    image.loading = 'lazy';
-    image.addEventListener('error', () => image.remove(), {once: true});
-    art.append(image);
-  }
-  if (large) art.append(node('b', String(rank).padStart(2, '0'), 'cover-rank'));
-  return art;
-}
 function copy(track) {
   const text = node('div', '', 'track-copy');
   text.append(node('strong', track.title), node('small', track.artist || window.RadioI18n.t("ui.133df509234a")));
@@ -59,8 +48,25 @@ function copy(track) {
 function count(track) {
   return node('span', window.RadioI18n.plural('airplay.one', 'airplay.other', track.plays), 'play-count');
 }
+// Ranks of the period before: asked once per view, the ranking never waits for them.
+let movement = null, movementWanted = null, shownTracks = [];
+const movementView = () => `${selectedIds().join(',')}:${days}:${window.MusicFilters.key()}`;
+async function loadMovement() {
+  const view = movementView(), note = document.querySelector('#chart-movement-note');
+  if (days === 'all') { note.hidden = true; return; }
+  if (movementWanted === view) return;
+  movementWanted = view;
+  try {
+    const data = await window.RadioUI.read('/api/discover/movement', {period: days, station_ids: selectedIds().join(',')});
+    if (view !== movementView() || !podium.isConnected) return;
+    movement = {view, ranks: data.ranks, kept: data.kept};
+    note.textContent = window.RadioI18n.t(`chart.movement_${days}`); note.hidden = !Object.keys(data.ranks).length;
+    renderChart(shownTracks);
+  } catch (_) { movementWanted = null; }
+}
 function renderChart(tracks) {
-  const signature = JSON.stringify([chartScope, tracks]);
+  shownTracks = tracks;
+  const signature = JSON.stringify([chartScope, tracks, movement?.view === movementView() && movement.ranks]);
   if (signature === renderedChart) return;
   renderedChart = signature;
   const cards = [];
@@ -72,21 +78,17 @@ function renderChart(tracks) {
     const detailTrack = {...track, history_scope: {...chartScope}, station_id: selectedIds().length === 1 ? selectedIds()[0] : null};
     link.addEventListener('click', () => window.TrackCatalog.open(detailTrack, {previewQueue: tracks}));
     link.setAttribute('aria-label', window.RadioI18n.t("ui.3de4c767b8b4", {p0: (rank), p1: (track.title), p2: (track.artist || window.RadioI18n.t("ui.133df509234a")), p3: (track.plays)}));
-    if (index < 3) {
-      const card = node('article', '', 'podium-card');
-      link.className = 'podium-detail';
-      const meta = node('div', '', 'podium-meta');
-      meta.append(copy(track), count(track));
-      link.append(cover(track, rank, true), meta);
-      card.append(link, window.TrackCatalog.playButton(track, null, true, tracks));
-      cards.push(card);
-    } else {
-      link.className = 'chart-row';
-      link.append(node('span', String(rank).padStart(2, '0'), 'rank'), cover(track, rank), copy(track), count(track), node('span', '›', 'row-arrow'));
-      const row = node('div', '', 'chart-track');
-      row.append(link, window.TrackCatalog.playButton(track, null, true, tracks));
-      rows.push(row);
-    }
+    const place = node('span', String(rank), 'song-rank');
+    const before = movement?.view === movementView() && track.metadata?.track_id && Object.keys(movement.ranks).length
+      ? window.RadioUI.badge(rank, movement.ranks[track.metadata.track_id], movement.kept) : null;
+    if (before) place.append(before);
+    link.className = index < 3 ? 'podium-detail song-copy' : 'chart-row song-copy';
+    const share = node('span', '', 'share'), fill = node('span'); fill.style.width = `${100 * track.plays / tracks[0].plays}%`; share.append(fill);
+    link.append(copy(track), count(track), share);
+    const row = node(index < 3 ? 'article' : 'div', '', `${index < 3 ? 'podium-card' : 'chart-track'} song-row`);
+    row.append(place, window.RadioUI.playable(track, tracks), link, window.TrackYouTube.button(track, () => window.TrackCatalog.open(detailTrack, {youtube: true, previewQueue: tracks})),
+      window.RadioFavourites.button(track), window.RadioUI.more(detailTrack, {previewQueue: tracks}));
+    (index < 3 ? cards : rows).push(row);
   });
   podium.replaceChildren(...cards);
   list.replaceChildren(...rows);
@@ -120,10 +122,13 @@ async function loadChart(force = false) {
   window.RadioPlaylists?.configure(chartScope);
   const shared = new URLSearchParams({days});
   stationParams(shared);
-  history.replaceState(null, '', `/?${shared}${location.hash}`);
+  if (!chosenIds().length) { shared.delete('station_id'); shared.delete('station_ids'); if (once && !once.checked) shared.set('toutes', '1'); }
+  history.replaceState(null, '', `/classement?${shared}${location.hash}`);
+  document.querySelector('[data-chart-all]').setAttribute('aria-pressed', String(!chosenIds().length));
+  if (once) once.closest('.switch-card').hidden = chosenIds().length > 0;
   const periods = {'1': window.RadioI18n.t("ui.68294a9a19aa"), '7': window.RadioI18n.t("ui.1ffaa48893f1"), '30': window.RadioI18n.t("ui.558ee1cbc179"), all: window.RadioI18n.t("ui.0dd29de4afba")};
-  controls.querySelector('summary').textContent = window.RadioI18n.t("ui.7b3d0d0c9bf0", {p0: (periods[days]), p1: (selectedIds().length ? selectedIds().length + window.RadioI18n.t("ui.0e97c9b48c9b") : window.RadioI18n.t("ui.f34cfabe0946"))});
-  document.querySelector('#chart-subtitle').textContent = `${selectedIds().length ? radioChoices.filter(input => input.checked).map(input => input.parentElement.textContent.trim()).join(', ') : window.RadioI18n.t("ui.3d7e6d53866b")} · ${periods[days]}`;
+  controls.querySelector('summary').textContent = window.RadioI18n.t("ui.7b3d0d0c9bf0", {p0: (periods[days]), p1: (chosenIds().length ? chosenIds().length + window.RadioI18n.t("ui.0e97c9b48c9b") : window.RadioI18n.t("ui.f34cfabe0946"))});
+  document.querySelector('#chart-subtitle').textContent = `${chosenIds().length ? radioChoices.filter(input => input.checked).map(input => input.parentElement.textContent.trim()).join(', ') : window.RadioI18n.t("ui.3d7e6d53866b")} · ${periods[days]}`;
   document.querySelectorAll('[data-days]').forEach(button => {
     const active = button.dataset.days === days;
     button.classList.toggle('active', active);
@@ -140,6 +145,7 @@ async function loadChart(force = false) {
     if (window.MusicFilters.ready()) window.RadioCache.put(cacheKey, {items: snapshot.items, scope: {...chartScope}, calculated_at: snapshot.calculated_at, stale_after: snapshot.stale_after});
     renderChart(snapshot.items);
     shownView = view;
+    loadMovement();
     shownStatus = status.textContent = window.RadioI18n.t(snapshot.stale ? 'ranking.stale' : 'ranking.updated', {time: new Date(snapshot.calculated_at).toLocaleString(window.RadioI18n?.locale || 'fr-FR')});
     // Prepared under a previous blacklist: the next publication follows within seconds.
     pendingPolls = snapshot.pending ? pendingPolls + 1 : 0;
@@ -199,6 +205,7 @@ async function loadChart(force = false) {
     if (version === chartVersion) list.setAttribute('aria-busy', 'false');
   }
 }
+once?.addEventListener('change', () => loadChart());
 filters.addEventListener('submit', event => event.preventDefault());
 filters.querySelectorAll('[data-days]').forEach(button => button.addEventListener('click', () => { days = button.dataset.days; loadChart(); }));
 radioChoices.forEach(input => input.addEventListener('change', () => loadChart()));

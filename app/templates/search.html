@@ -2,9 +2,6 @@
       <div class="explorer-heading">
         <div><span class="eyebrow">{{ t('ui.6028bc0884c7') }}</span><h2 id="explorer-title">{{ t('ui.2cc0068baef8') }}</h2><p class="hint">{{ t('ui.5731764d7b18') }}</p></div>
       </div>
-      <div class="result-options">
-        <details class="result-columns"><summary>{{ t('ui.efc23e9e8a30') }}</summary><fieldset id="result-columns"><legend>{{ t('ui.78def24f5bbe') }}</legend></fieldset><button type="button" id="reset-columns" class="text-button">{{ t('ui.58a37d6d2551') }}</button></details>
-      </div>
       <form id="explorer-form" autocomplete="off">
         <input type="hidden" name="track_id">
         <input type="hidden" name="station_ids">
@@ -37,6 +34,9 @@
         <div class="filter-footer"><span id="active-filters" class="hint">{{ t('ui.50909a639f8f') }}</span><button type="reset" class="text-button">{{ t('ui.5b35e0e35591') }}</button></div>
         </details>
       </form>
+      <div class="result-options">
+        <details class="result-columns"><summary>{{ t('ui.efc23e9e8a30') }}</summary><fieldset id="result-columns"><legend>{{ t('ui.78def24f5bbe') }}</legend></fieldset><button type="button" id="reset-columns" class="text-button">{{ t('ui.58a37d6d2551') }}</button></details>
+      </div>
       <div class="result-heading"><p id="result-status" role="status" aria-live="polite">{{ t('ui.9e7e2bef520b') }}</p><label class="live-toggle"><input id="live" type="checkbox" checked> {{ t('ui.1679f37b5259') }}</label><button id="refresh" type="button" class="text-button">{{ t('ui.d7d646faaecb') }}</button></div>
       <div id="results" class="table-wrap" aria-busy="true"></div>
       <nav class="pagination" aria-label="{{ t("ui.cc1f91347775") }}"><button id="previous-page" type="button" disabled>{{ t('ui.9a910fc71e8f') }}</button><span id="page-label">{{ t('ui.e8b8355262d0') }}</span><button id="next-page" type="button" disabled>{{ t('ui.e284bde10808') }}</button></nav>

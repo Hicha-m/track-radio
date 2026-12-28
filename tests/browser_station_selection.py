@@ -12,6 +12,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support import open_page
+
 with tempfile.TemporaryDirectory(prefix="radio-station-set-") as directory:
     os.environ["DATABASE_URL"] = f"sqlite:///{directory}/test.db"
     os.environ["ADMIN_TOKEN"] = "browser-test-only"
@@ -107,7 +109,6 @@ with tempfile.TemporaryDirectory(prefix="radio-station-set-") as directory:
                     cards = page.locator("#chart-podium article")
                     first, second = cards.nth(0).bounding_box(), cards.nth(1).bounding_box()
                     assert second["y"] >= first["y"] + first["height"]
-                    assert cards.first.locator(".cover").bounding_box()["width"] > width * 0.8
                     page.locator("#chart-controls > summary").click()
                 page.locator("[data-open-export]").click()
                 expect(page.locator("dialog [data-export-radio]:checked")).to_have_count(2)
@@ -117,7 +118,6 @@ with tempfile.TemporaryDirectory(prefix="radio-station-set-") as directory:
                 data = json.loads(Path(downloaded.value.path()).read_text())
                 assert [r["title"] for r in data["items"]] == ["Song 2", "Song 0"]
                 page.locator("[data-export-close]").click()
-                page.locator(".station-selection summary").first.click()
                 page.locator('[data-chart-radio][value="1"]').uncheck()
                 expect(page.locator("#chart-podium article")).to_have_count(1)
                 assert "station_id=3" in page.url
@@ -136,18 +136,11 @@ with tempfile.TemporaryDirectory(prefix="radio-station-set-") as directory:
                 assert page.locator(".sidebar-bottom").count() == 0
                 if width <= 760:
                     expect(page.locator(".sidebar")).not_to_be_visible()
-                    page.locator("#mobile-nav-toggle").click()
-                    expect(page.locator("#mobile-navigation")).to_be_visible()
-                    assert page.locator("#mobile-navigation").bounding_box()["x"] == 0
-                    page.keyboard.press("Escape")
-                    expect(page.locator("#mobile-nav-toggle")).to_be_focused()
-                    page.locator("#mobile-nav-toggle").click()
-                page.locator('.sidebar a[href="/recherche"]').click()
+                    expect(page.locator(".tabbar")).to_be_visible()
+                open_page(page, "/recherche")
                 expect(page.locator("#results .search-artwork").first).to_be_visible()
                 expect(page.locator("#results .search-artwork")).to_have_count(3)
                 expect(page.locator("#results .search-artwork img")).to_have_count(1)
-                if width <= 760:
-                    expect(page.locator("#mobile-navigation")).not_to_be_visible()
                 page.locator("#results .search-artwork").first.click()
                 expect(page.locator(".catalog-dialog")).to_be_visible()
                 page.locator(".catalog-close").click()

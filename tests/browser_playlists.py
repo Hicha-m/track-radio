@@ -136,7 +136,7 @@ window.YT={Player:function(frame,options){
                         else None
                     ),
                 )
-                page.goto(base)
+                page.goto(base + "/classement")
                 expect(page.locator("#chart-list")).to_have_attribute("aria-busy", "false")
                 if not page.locator("[data-open-playlist]").is_visible():
                     page.locator("#chart-controls > summary").click()
@@ -324,6 +324,7 @@ window.YT={Player:function(frame,options){
                 page.locator("#listening-settings-toggle").click()
                 page.locator("#experimental-radio-youtube").check()
                 page.locator("#listening-settings-close").click()
+                page.evaluate("window.RadioNavigation.go('/radios')")
                 page.locator('.station-youtube-play[data-id="1"]').click()
                 expect(panel.locator("[data-playlist-scope]")).to_contain_text("Test FM")
                 panel.locator("[data-playlist-play]").click()

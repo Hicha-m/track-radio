@@ -197,7 +197,7 @@ window.MusicFilters = (() => {
     document.body.append(panel); renderPersonal(); panel.showModal();
     try { await renderGlobal(); } catch (error) { status.textContent = error.message; }
   }
-  document.addEventListener('click', event => { if (event.target.closest('[data-open-exclusions]')) open(); });
+  document.addEventListener('click', event => { if (event.target.closest('[data-open-exclusions], [data-open-exclusions-direct]')) open(); });
   const check = () => refresh().catch(() => { /* A later check retries; do not trust old cached results. */ window.RadioCache.clear(); });
   window.addEventListener('radio:pagechange', () => { labels(); check(); });
   window.addEventListener('radio:adminchange', () => {

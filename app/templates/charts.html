@@ -1,0 +1,21 @@
+<section id="classement" class="chart-section" aria-labelledby="chart-title">
+  <div class="title-line"><h1 id="chart-title">{{ t('app.chart') }}</h1><div class="title-actions"><a class="icon-button" href="/stats" aria-label="{{ t('ui.b4a7365740ef') }}">{{ icon('spark', asset_version) }}</a><button class="icon-button" type="button" data-open-export aria-label="{{ t('ui.47fef94d2b0b') }}">{{ icon('dl', asset_version) }}</button></div></div>
+  <form id="chart-filters" class="chart-filters">
+    <div class="period-tabs segments" role="group" aria-label="{{ t("ui.58b883f75316") }}"><button type="button" data-days="1" aria-pressed="false">{{ t('period.1') }}</button><button type="button" data-days="7" class="active" aria-pressed="true">{{ t('ui.5ce6303bdc6b') }}</button><button type="button" data-days="30" aria-pressed="false">{{ t('ui.4e9241c2a282') }}</button><button type="button" data-days="all" aria-pressed="false">{{ t('period.all') }}</button></div>
+    {% if home_stations|length < stations|length %}
+    <label class="switch-card" for="skyrock-once"><span><b>{{ t('chart.once') }}</b><small>{{ t('chart.once_note', count=stations|length - home_stations|length) }}</small></span><input id="skyrock-once" class="switch" type="checkbox" role="switch" checked data-stations="{{ home_stations|map(attribute='id')|join(',') }}"></label>
+    {% endif %}
+    <details id="chart-controls" class="chart-controls" open><summary>{{ t('ui.3b4910be09e6') }}</summary>
+      <details class="station-selection" open><summary>{{ t('ui.207f7a3adb85') }}</summary><fieldset><legend class="sr-only">{{ t('ui.c63c1a6e201e') }}</legend><button type="button" data-chart-all class="chip" aria-pressed="true">{{ t('ui.3d7e6d53866b') }}</button>{% for station in home_stations + (stations|reject('in', home_stations)|list) %}<label class="checkbox chip"><input type="checkbox" data-chart-radio value="{{ station.id }}">{{ station.name }}</label>{% endfor %}</fieldset></details>
+      <div class="music-tools"><button type="button" data-open-playlist>{{ icon('list', asset_version, 18) }}{{ t("playlist.open") }}</button><button type="button" data-open-daily>{{ icon('spark', asset_version, 18) }}{{ t("daily.open") }}</button><button type="button" data-open-exclusions>{{ t('ui.ddce6f5b8fc3') }}</button></div>
+    </details>
+  </form>
+  <p id="chart-subtitle" class="sr-only">{{ t('ui.42d61b1ed6f9') }}</p>
+  <p id="chart-status" class="hint" role="status" aria-live="polite">{{ t('ui.e99216f56f83') }}</p>
+  <!-- chart-initial -->
+  <div id="chart-podium" class="podium"></div>
+  <div id="chart-list" class="chart-list" aria-busy="true"></div>
+  <p class="hint" id="chart-movement-note" hidden></p>
+  <p class="hint">{{ t('chart.music_only') }}</p>
+  <a class="button more-link" href="/recherche?view=tracks&sort=frequency">{{ t('ui.42baf3800dba') }}{{ icon('next', asset_version, 16) }}</a>
+</section>

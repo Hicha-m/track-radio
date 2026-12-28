@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="radio-recovery-") as directory:
                 page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
                 page.clock.install(time=datetime(2026, 11, 9, 12, 0, tzinfo=UTC))
                 page.clock.pause_at(datetime(2026, 11, 9, 12, 0, 1, tzinfo=UTC))
-                page.goto(base)
+                page.goto(base + "/radios")
                 first, second = page.locator(".station-play").all()
                 first.click()
                 expect(page.locator("#player-status")).to_contain_text("nouvel essai")

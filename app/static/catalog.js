@@ -70,6 +70,18 @@ window.TrackCatalog = (() => {
     } else section.append(el('p', window.RadioI18n.t("ui.8c77b0fc3b96"), 'hint'));
     return section;
   }
+  function trackActivity(plays) {
+    const t = window.RadioI18n.t, max = Math.max(1, ...plays.days.map(item => item.plays));
+    const chart = el('div', '', 'day-bars'); chart.setAttribute('role', 'img');
+    chart.setAttribute('aria-label', t('track.days_summary', {count: plays.days.reduce((sum, item) => sum + item.plays, 0)}));
+    for (const item of plays.days) {
+      const column = el('span'), fill = el('i'), date = new Date(`${item.day}T12:00:00Z`); fill.style.height = `${Math.max(item.plays ? 4 : 1, 100 * item.plays / max)}%`;
+      column.title = `${date.toLocaleDateString(window.RadioI18n.locale, {day: 'numeric', month: 'long'})} : ${item.plays}`; column.append(fill, el('small', String(date.getUTCDate()))); chart.append(column);
+    }
+    const nodes = [el('h4', t('track.days')), chart];
+    if (plays.stations.length) nodes.push(el('h4', t('track.stations')), window.RadioUI.bars(plays.stations.slice(0, 6), item => item.name, item => item.plays));
+    return nodes;
+  }
   async function open(track, options = {}) {
     const current = ++serial;
     if (dialog) { dialog.close(); dialog.remove(); }
@@ -89,7 +101,7 @@ window.TrackCatalog = (() => {
       back.onclick = () => { panel.close(); options.onBack(); }; toolbar.append(back);
     }
     const edit = el('button', window.RadioI18n.t("ui.42e37604b638"), 'text-button catalog-modify'); edit.type = 'button'; edit.hidden = true;
-    toolbar.append(close);
+    toolbar.append(window.RadioFavourites.button(track), close);
     panel.append(toolbar, heading, artist, edit, message, content);
     const hide = el('button', window.RadioI18n.t("ui.81a8cb932481"), 'text-button'); hide.type = 'button';
     hide.onclick = async () => {
@@ -138,6 +150,8 @@ window.TrackCatalog = (() => {
         credit.href = data.artwork.url; credit.target = '_blank'; credit.rel = 'noopener noreferrer'; essentials.append(credit);
       }
       const radio = el('section', '', 'catalog-radio'); radio.append(el('h3', window.RadioI18n.t("ui.a5ab437b560e")));
+      const activity = el('div', '', 'catalog-activity'); radio.append(activity);
+      window.RadioUI.read('/api/discover/track', {track_id: data.track_id}).then(plays => { if (active()) activity.append(...trackActivity(plays)); }).catch(() => { /* The history below remains. */ });
       const radioStatus = el('p', window.RadioI18n.t("ui.e539ce5cf335"), 'hint'); radio.append(radioStatus); content.append(radio);
       const radioParams = window.MusicFilters.apply(new URLSearchParams(track.history_scope || {})); if (track.station_id) radioParams.set('station_id', track.station_id);
       window.MusicFilters.fetch(`/api/catalog/${data.track_id}/radio?${radioParams}`).then(async response => {

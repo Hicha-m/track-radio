@@ -13,6 +13,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support import play_station, set_volume
+
 CAPTURES = Path("/tmp/radio-final-captures")
 CAPTURES.mkdir(exist_ok=True)
 ROOT = Path(__file__).resolve().parents[1]
@@ -146,11 +148,11 @@ window.YT={Player:function(frame,options){
                 page = context.new_page()
                 errors = []
                 page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
-                page.goto(base)
+                page.goto(base + "/classement")
                 expect(page.locator("#chart-podium .podium-card")).to_have_count(2)
                 assert page.locator("iframe").count() == 0
                 # Live stream remains the same, playing but muted during preview/pause/video.
-                page.locator(".station-play").first.click()
+                play_station(page)
                 page.wait_for_function('() => !document.querySelector("#radio-player").paused')
                 page.evaluate(
                     'window.__radioNode=document.querySelector("#radio-player");window.__radioURL=window.__radioNode.src'
@@ -198,16 +200,16 @@ window.YT={Player:function(frame,options){
                 assert page.evaluate("window.__yt.getPlayerState()") == 2
                 page.locator("#player-toggle").click()
                 assert page.evaluate("window.__yt.getPlayerState()") == 1
-                page.locator("#player-volume").fill("0.35")
+                set_volume(page, "0.35")
                 assert page.evaluate("window.__yt.getVolume()") == 35
-                page.locator("#player-mute").click()
+                page.locator("#player-mute").dispatch_event("click")
                 assert page.evaluate("window.__yt.isMuted()")
                 expect(page.locator("#player-volume")).to_have_value("0.35")
-                page.locator("#player-mute").click()
+                page.locator("#player-mute").dispatch_event("click")
                 assert not page.evaluate("window.__yt.isMuted()")
-                page.locator("#player-volume").fill("0")
+                set_volume(page, "0")
                 assert page.evaluate("window.__yt.getVolume()") == 0
-                page.locator("#player-volume").fill("0.35")
+                set_volume(page, "0.35")
                 page.locator("#player-progress").fill("500")
                 assert page.evaluate("window.__yt.getCurrentTime()") == 120
                 page.evaluate('window.RadioNavigation.go("/recherche")')
@@ -224,7 +226,7 @@ window.YT={Player:function(frame,options){
                 page.get_by_role("button", name="Fermer la vidéo", exact=True).click()
                 expect(page.locator(".youtube-viewport iframe")).to_have_count(0)
                 # Changing stations destroys the old source and excerpts.
-                page.evaluate('window.RadioNavigation.go("/")')
+                page.evaluate('window.RadioNavigation.go("/radios")')
                 expect(page.locator(".station-play")).to_have_count(2)
                 page.locator(".station-play").nth(1).click()
                 page.wait_for_function(

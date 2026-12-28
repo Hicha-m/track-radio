@@ -27,7 +27,7 @@
     const more = document.createElement('button'); more.type = 'button'; more.className = 'text-button station-history-more'; more.textContent = window.RadioI18n.t('stations.history_more'); more.hidden = true;
     more.onclick = () => loadHistory(historyPage + 1, true);
     historyDialog.append(header, status, items, more); document.body.append(historyDialog);
-    historyDialog.addEventListener('close', () => { historyVersion++; historyRequest?.abort(); historyRequest = null; });
+    historyDialog.addEventListener('close', () => { if (historyDialog.open) return; /* Reopened at once. */ historyVersion++; historyRequest?.abort(); historyRequest = null; });
     window.RadioDialogs.dismissOutside(historyDialog);
     historyDialog._heading = heading; historyDialog._status = status; historyDialog._items = items; historyDialog._more = more;
     return historyDialog;
@@ -91,7 +91,7 @@
     const button = card.querySelector('.station-track');
     button.disabled = !track;
     button.onclick = track ? () => window.TrackCatalog.open({...track, station_id: Number(card.dataset.stationId)}) : null;
-    button.setAttribute('aria-label', window.RadioI18n.t('stations.details', {station: card.querySelector('.station-history-open').textContent}));
+    button.setAttribute('aria-label', window.RadioI18n.t('stations.details', {station: card.dataset.stationName}));
     cover(button, track?.metadata?.cover_url);
     card.querySelector('.station-title').textContent = track?.title || window.RadioI18n.t(loading ? 'stations.loading' : 'stations.unavailable');
     card.querySelector('.station-artist').textContent = track?.artist || '';
@@ -105,14 +105,15 @@
       const item = observations.get(card.dataset.stationId);
       render(card, item, !item && Boolean(controller));
     });
+    window.dispatchEvent(new Event('radio:nowplaying'));
   }
   function reset() {
     generation++; controller?.abort(); controller = null; observations = new Map();
     cards().forEach(card => render(card, null, true));
   }
   async function load(force = false) {
-    const targets = cards();
-    if (!mounted || document.hidden || !targets.length || (controller && !force)) return;
+    const wanted = cards().length || document.querySelector('[data-tune], #station-page');
+    if (!mounted || document.hidden || !wanted || (controller && !force)) return;
     controller?.abort();
     const request = new AbortController(); controller = request;
     const ticket = ++generation, started = performance.now();
@@ -137,11 +138,17 @@
       if (ticket === generation) controller = null;
     }
   }
+  window.RadioStations = {observation(id) {
+    const entry = observations.get(String(id));
+    if (!entry) return null;
+    const expires = Date.parse(entry.fresh_until || ''), now = checkedAt + performance.now() - requestedAt;
+    return entry.status === 'current' && (!Number.isFinite(expires) || now > expires) ? {...entry, status: 'last_known'} : entry;
+  }};
   try { setExperimental(localStorage.getItem('radio-youtube-alternative') === 'true'); } catch (_) { setExperimental(false); }
   experimental?.addEventListener('change', () => setExperimental());
   document.addEventListener('click', event => {
     const history = event.target.closest('.station-history-open');
-    if (history) { openHistory(history.dataset.id, history.textContent.trim()); return; }
+    if (history) { openHistory(history.dataset.id, history.dataset.name); return; }
     const playlist = event.target.closest('.station-youtube-play');
     if (playlist && experimental?.checked) window.RadioPlaylists?.openStation(playlist.dataset.id);
   });
@@ -167,10 +174,12 @@ window.RadioPages.stations = () => {
     const query = normalize(input.value);
     let count = 0;
     cards.forEach(card => {
-      card.hidden = !normalize(card.querySelector('.station-history-open').textContent).includes(query);
+      card.hidden = !normalize(card.dataset.stationName).includes(query);
       if (!card.hidden) count++;
     });
     status.textContent = window.RadioI18n.t('stations.results', {count});
+    const group = document.querySelector('.stations-group');
+    if (group) group.hidden = !cards.some(card => !card.hidden && card.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_PRECEDING);
   };
   input.addEventListener('input', search); search();
   return () => input.removeEventListener('input', search);

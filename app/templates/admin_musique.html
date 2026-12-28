@@ -1,0 +1,7 @@
+<section class="panel admin-section" id="music-review" aria-labelledby="music-review-title">
+  <h2 id="music-review-title">{{ t('review.title') }}</h2><p class="hint">{{ t('review.note') }}</p>
+  <div class="segments" role="group" aria-label="{{ t('review.title') }}">{% for state in ['review', 'show', 'decided'] %}<button type="button" data-review-state="{{ state }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ t('review.' + state) }}</button>{% endfor %}</div>
+  <p id="music-review-status" role="status" class="hint"></p>
+  <ul class="rows" id="music-review-list"></ul>
+  <nav class="pagination" aria-label="{{ t('review.title') }}"><button type="button" data-review-previous disabled>{{ t('ui.9a910fc71e8f') }}</button><span data-review-page></span><button type="button" data-review-next disabled>{{ t('ui.e284bde10808') }}</button></nav>
+</section>

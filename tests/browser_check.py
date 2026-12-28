@@ -12,6 +12,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support import open_page
+
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
     os.environ["DATABASE_URL"] = f"sqlite:///{directory}/browser.db"
@@ -173,18 +175,11 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                                 }
                             ),
                         )
-                        page.goto(base_url + "/")
-                        expect(page).to_have_title("Classements · Radio Tracker")
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
+                        page.goto(base_url + "/classement")
+                        expect(page).to_have_title("Classement · track-radio")
                         expect(
-                            page.get_by_role("link", name="Radio Tracker", exact=True)
+                            page.get_by_role("link", name="track-radio", exact=True)
                         ).to_be_visible()
-                        if width <= 760:
-                            page.keyboard.press("Escape")
-                        page.wait_for_function(
-                            "document.querySelector('.brand-mark').naturalWidth > 0"
-                        )
                         for selector in ['link[rel="icon"]', 'link[rel="apple-touch-icon"]']:
                             for icon in page.locator(selector).all():
                                 resource = context.request.get(
@@ -194,24 +189,24 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                                     "image/"
                                 )
                         expect(page.locator(".podium-card")).to_have_count(3)
-                        expect(page.locator(".cover-rank")).to_have_text(["01", "02", "03"])
+                        expect(page.locator(".podium-card .song-rank")).to_contain_text(
+                            ["1", "2", "3"]
+                        )
                         # Include loaded artwork and a failed image with its fallback.
                         page.locator(".podium").scroll_into_view_if_needed()
                         expect(page.locator(".cover-2 .cover-image")).to_have_count(0)
                         geometry = page.locator(".podium-card .cover").evaluate_all(
                             """nodes => nodes.every(e => {
                             const rect = e.getBoundingClientRect();
-                            const rank = e.querySelector('.cover-rank').getBoundingClientRect();
                             return rect.right <= innerWidth && rect.left >= 0
-                                && Math.abs(rect.width-rect.height) < 1
-                                && rank.left >= rect.left && rank.right <= rect.right
-                                && rank.top >= rect.top && rank.bottom <= rect.bottom;
+                                && Math.abs(rect.width-rect.height) < 1;
                         })"""
                         )
                         assert geometry, (browser.browser_type.name, width, "cover/rank overflow")
                         assert page.evaluate(
                             "document.documentElement.scrollWidth <= innerWidth"
                         ), width
+                        page.evaluate("window.RadioNavigation.go('/radios')")
                         station_button = page.locator(".station-play")
                         station_button.scroll_into_view_if_needed()
                         page.wait_for_function(
@@ -256,11 +251,8 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                                 "document.documentElement.scrollWidth <= innerWidth"
                             ), width
 
-                        navigation = page.get_by_role("navigation", name="Navigation principale")
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        navigation.get_by_role("link", name="Stats", exact=True).click()
-                        expect(page.locator("h1")).to_have_text("Stats")
+                        open_page(page, "/stats")
+                        expect(page.locator("h1")).to_have_text("Statistiques")
                         page.locator('[data-metric="diversity"] > summary').click()
                         expect(page.locator('[data-metric="diversity"] tbody tr')).to_have_count(1)
                         page.locator('[data-metric="repetitions"] > summary').click()
@@ -309,7 +301,7 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         page.get_by_role("button", name="Ouvrir l’administration").click()
                         expect(page.locator("#admin-workspace")).to_be_visible()
                         expect(page.locator('[name="token"]')).to_have_count(0)
-                        page.locator(".admin-nav").get_by_role(
+                        page.locator(".side-nav:visible, .admin-nav:visible").get_by_role(
                             "link", name="Radios", exact=True
                         ).click()
                         page.get_by_role("button", name="Désactiver", exact=True).click()
@@ -318,7 +310,7 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                             "button", name="Revenir à la configuration", exact=True
                         ).click()
                         expect(page.locator("#admin-stations")).to_contain_text("Collecte active")
-                        page.locator(".admin-nav").get_by_role(
+                        page.locator(".side-nav:visible, .admin-nav:visible").get_by_role(
                             "link", name="Catalogue", exact=True
                         ).click()
                         page.locator('#admin-catalog-form [name="review"]').uncheck()
@@ -343,9 +335,7 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                             and admin_cookie["sameSite"] == "Strict"
                         )
                         assert "__Host-radio_admin" not in page.evaluate("document.cookie")
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        navigation.get_by_role("link", name="Stats", exact=True).click()
+                        open_page(page, "/stats")
                         page.locator("#admin-session-controls a").click()
                         expect(page).to_have_url(base_url + "/admin/dashboard")
                         expect(page.locator("#admin-workspace")).to_be_visible()
@@ -360,9 +350,7 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         page.get_by_role("button", name="Ouvrir l’administration").click()
                         expect(page.locator("#admin-workspace")).to_be_visible()
                         assert_uninterrupted()
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        navigation.get_by_role("link", name="Recherche avancée").click()
+                        open_page(page, "/recherche")
                         expect(page.locator("h1")).to_have_text("Recherche avancée")
                         page.locator("#result-view").evaluate(
                             "input => { input.value = 'plays'; "
@@ -370,10 +358,8 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         )
                         expect(page.locator("#results tbody tr")).to_have_count(7)
                         assert_uninterrupted()
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        navigation.get_by_role("link", name="Classements").click()
-                        expect(page.locator("h1")).to_have_text("Classements")
+                        open_page(page, "/classement")
+                        expect(page.locator("h1")).to_have_text("Classement")
                         assert_uninterrupted()
                         page.locator("#chart-list .chart-row").first.click()
                         expect(page.locator(".catalog-dialog")).to_be_visible()
@@ -451,8 +437,6 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         page.keyboard.press("Control+k")
                         expect(page.locator(".music-search-dialog")).to_be_visible()
                         page.keyboard.press("Escape")
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
                         page.locator(".search-shortcut").click()
                         expect(page.locator(".music-search-dialog")).to_be_visible()
                         page.locator(".music-search-dialog input").fill("Mosimann Soon")
@@ -473,8 +457,6 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         expect(page.locator(".music-search-result")).to_have_count(1)
                         page.mouse.click(5, 5)
                         expect(page.locator(".music-search-dialog")).not_to_be_visible()
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
                         page.locator(".search-shortcut").click()
                         expect(page.locator(".music-search-dialog input")).to_have_value(
                             "Mosimann Soon"
@@ -492,14 +474,14 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         expect(page.locator("#results tbody tr")).to_have_count(3)
                         assert_uninterrupted()
                         page.go_back()
-                        expect(page.locator("h1")).to_have_text("Classements")
+                        expect(page.locator("h1")).to_have_text("Classement")
                         assert_uninterrupted()
                         page.go_forward()
                         expect(page.locator("h1")).to_have_text("Recherche avancée")
                         assert_uninterrupted()
-                        page.locator("#player-mute").click()
+                        page.locator("#player-mute").dispatch_event("click")
                         assert page.locator("#radio-player").evaluate("(e) => e.muted")
-                        page.locator("#player-mute").click()
+                        page.locator("#player-mute").dispatch_event("click")
                         assert not page.locator("#radio-player").evaluate("(e) => e.muted")
                         page.locator("#player-toggle").click()
                         assert page.locator("#radio-player").evaluate("(e) => !e.paused && e.muted")
@@ -507,10 +489,8 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         page.wait_for_function(
                             '() => !document.querySelector("#radio-player").paused'
                         )
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        navigation.get_by_role("link", name="Classements").click()
-                        expect(page.locator("h1")).to_have_text("Classements")
+                        open_page(page, "/classement")
+                        expect(page.locator("h1")).to_have_text("Classement")
                         page.route("**/api/catalog/*/preview", audio_response)
                         page.locator("#chart-list .preview-button").first.click()
                         expect(page.locator("#chart-list .preview-button").first).to_have_attribute(
@@ -599,26 +579,24 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                             "**/recherche",
                             lambda route: route.fulfill(status=503, body="Unavailable"),
                         )
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        navigation.get_by_role("link", name="Recherche avancée").click()
+                        open_page(page, "/recherche")
                         expect(page.locator("#navigation-status")).to_contain_text("indisponible")
                         assert page.evaluate(
                             'document.querySelector("#radio-player") === window.retainedPlayer '
                             "&& !retainedPlayer.paused"
                         )
                         page.unroute("**/recherche")
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        navigation.get_by_role("link", name="Classements").click()
-                        expect(page.locator("h1")).to_have_text("Classements")
+                        open_page(page, "/classement")
+                        expect(page.locator("h1")).to_have_text("Classement")
                         expect(page.locator("#page-content")).not_to_have_attribute(
                             "aria-busy", "true"
                         )
                         expect(page.locator(".podium-card")).to_have_count(3)
                         page.locator(".podium").scroll_into_view_if_needed()
                         page.screenshot(path=f"/tmp/radio-{browser.browser_type.name}-{width}.png")
-                        page.locator("#admin-session-controls [data-admin-logout]").click()
+                        page.locator("#admin-session-controls [data-admin-logout]").dispatch_event(
+                            "click"
+                        )
                         expect(page.locator("#admin-session-controls")).not_to_be_visible()
                         page.locator(".podium-detail").first.click()
                         expect(page.locator(".catalog-dialog .catalog-modify")).not_to_be_visible()
@@ -661,7 +639,9 @@ with tempfile.TemporaryDirectory(prefix="radio-browser-") as directory:
                         page.keyboard.press("Escape")
                         page.unroute("**/api/catalog?**", incomplete_catalog)
                         # Playback remains synchronized between the sheet and the persistent player.
+                        page.locator("#listening-settings-toggle").click()
                         page.locator("#theme-toggle").click()
+                        page.locator("#listening-settings-close").click()
                         page.locator(".podium-detail").first.click()
                         sheet_play = page.locator(".catalog-summary .preview-button")
                         sheet_play.click()

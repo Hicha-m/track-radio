@@ -69,7 +69,7 @@ skip_covered = true
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["templates/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.png", "locales/*.json"]
+app = ["templates/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.png", "static/fonts/*", "locales/*.json"]
 
 [tool.ruff]
 line-length = 100

@@ -46,6 +46,7 @@ def db():
 def client(db):
     from app import artwork_api, main
     from app.database import get_db, get_explore_db, get_heavy_db
+    from app.discover_api import _cache as discover_cache
     from app.main import app
     from app.services import prepared_rankings
     from app.services.explorer import _cache as explorer_cache
@@ -53,6 +54,7 @@ def client(db):
 
     _cache.clear()
     explorer_cache.clear()
+    discover_cache.clear()
     # Per-process caches would otherwise carry one test's rankings into the next.
     main._served.clear()
     prepared_rankings._results.clear()

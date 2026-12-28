@@ -14,6 +14,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+from tests.support import open_page
+
 with tempfile.TemporaryDirectory(prefix="radio-exports-") as directory:
     os.environ["DATABASE_URL"] = f"sqlite:///{directory}/test.db"
     os.environ["ADMIN_TOKEN"] = "browser-test-only"
@@ -192,9 +194,7 @@ with tempfile.TemporaryDirectory(prefix="radio-exports-") as directory:
                         page.screenshot(path=f"/tmp/track-radio-export-{width}.png")
                         dialog.locator("[data-export-close]").click()
                         # Internal navigation keeps the common export flow functional.
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
-                        page.locator('a.nav-item[href="/recherche"]').click()
+                        open_page(page, "/recherche")
                         expect(page.locator("h1")).to_have_text("Recherche avancée")
                         page.locator(".search-filters > summary").click()
                         page.locator("#explorer-form [name=artist]").fill("Artist")

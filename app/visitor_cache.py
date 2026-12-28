@@ -23,6 +23,10 @@ from app.config import settings
 # Seconds an answer is kept, by path; every other path is computed for each request.
 KEEP = {
     "/": 5,
+    "/classement": 5,
+    "/ma-musique": 5,
+    "/comparer": 5,
+    "/radio": 5,
     "/radios": 5,
     "/stats": 5,
     "/recherche": 5,
@@ -30,6 +34,11 @@ KEEP = {
     "/api/stations/now-playing": 2,
     "/api/exclusions/revision": 2,
     "/api/explore": 5,
+    "/api/discover/home": 5,
+    "/api/discover/movement": 5,
+    "/api/discover/track": 5,
+    "/api/discover/station": 5,
+    "/api/discover/compare": 5,
     # Without a session cookie the answer is always « not authenticated ».
     "/api/admin/session": 60,
 }

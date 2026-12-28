@@ -71,15 +71,18 @@ with tempfile.TemporaryDirectory(prefix="radio-startup-") as directory:
                     "https://example.test/live",
                     lambda r: r.fulfill(content_type="audio/wav", body=output.getvalue()),
                 )
-                page.goto(f"http://127.0.0.1:{port}", wait_until="domcontentloaded")
-                expect(page.locator(".station-title")).to_have_text("Song", timeout=2000)
+                base = f"http://127.0.0.1:{port}"
+                page.goto(base + "/classement", wait_until="domcontentloaded")
                 expect(page.locator(".podium-detail")).to_contain_text("Song", timeout=2000)
+                assert page.evaluate("window.MusicFilters.ready()") is False
+                page.goto(base + "/radios", wait_until="domcontentloaded")
+                expect(page.locator(".station-title")).to_have_text("Song", timeout=2000)
                 assert page.evaluate("window.MusicFilters.ready()") is False
                 page.locator(".station-play").click()
                 page.wait_for_function(
                     "() => !document.querySelector('#radio-player').paused", timeout=2000
                 )
-                assert len(held) == 2
+                assert len(held) == 4
                 print(
                     width, "fresh titles / ranking / listening with stalled guards: OK", flush=True
                 )

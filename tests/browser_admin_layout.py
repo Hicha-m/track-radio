@@ -111,9 +111,7 @@ with tempfile.TemporaryDirectory(prefix="radio-admin-layout-") as directory:
                         expect(page.locator("#admin-stations article")).to_have_count(3)
                         expect(page.locator("#admin-login")).to_have_count(0)
                         page.evaluate("window.retainedAdminAudio = document.querySelector('audio')")
-                        admin_nav = page.get_by_role(
-                            "navigation", name="Administration", exact=True
-                        )
+                        admin_nav = page.locator(".side-nav:visible, .admin-nav:visible")
 
                         def check_layout(name, theme, page=page, width=width):
                             assert page.evaluate(
@@ -144,7 +142,9 @@ with tempfile.TemporaryDirectory(prefix="radio-admin-layout-") as directory:
                         page.evaluate("window.retainedAdminAudio = document.querySelector('audio')")
                         for theme in ("light", "dark"):
                             if theme == "dark":
+                                page.locator("#listening-settings-toggle").click()
                                 page.locator("#theme-toggle").click()
+                                page.locator("#listening-settings-close").click()
                             for path, label, target in (
                                 ("dashboard", "Tableau de bord", ".admin-metrics"),
                                 ("radios", "Radios", "#admin-stations article"),
@@ -202,11 +202,9 @@ with tempfile.TemporaryDirectory(prefix="radio-admin-layout-") as directory:
                         expect(page.locator("#admin-login")).to_be_visible()
                         expect(page.locator("#admin-workspace")).to_have_count(0)
                         # The remaining search entry works on touch-sized screens too.
-                        page.get_by_role("link", name="Revenir aux classements").click()
-                        expect(page.locator("h1")).to_have_text("Classements")
+                        page.get_by_role("link", name="Retour au site").click()
+                        expect(page.locator("#tuner-title")).to_be_visible()
                         expect(page.locator("#track-title")).to_have_text("Sélectionnez une radio")
-                        if width <= 760:
-                            page.locator("#mobile-nav-toggle").click()
                         page.locator(".search-shortcut").click()
                         expect(page.locator(".music-search-dialog")).to_be_visible()
                         page.keyboard.press("Escape")

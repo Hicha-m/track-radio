@@ -1,0 +1,23 @@
+<div id="library-page">
+  <div class="page-heading"><h1>{{ t('app.library') }}</h1></div>
+  <section class="page-section" aria-labelledby="selections-title">
+    <div class="section-heading"><h2 id="selections-title">{{ t('selections.title') }}</h2></div>
+    <ul class="shelf" id="selections"></ul>
+    <div id="selection-open" hidden></div>
+  </section>
+  <div class="split">
+    <section class="page-section" aria-labelledby="favourites-title">
+      <div class="section-heading"><h2 id="favourites-title">{{ t('favourites.title') }}</h2><button type="button" class="button" id="favourites-play" hidden>{{ icon('play', asset_version, 18) }}{{ t('favourites.play') }}</button></div>
+      <ul class="rows" id="favourites"></ul>
+    </section>
+    <div class="stack">
+      <section class="card menu-card" aria-label="{{ t('library.tools') }}">
+        <label class="menu-line" for="favourite-alerts">{{ icon('bell', asset_version) }}<span><b>{{ t('alerts.title') }}</b><small id="alerts-note">{{ t('alerts.note') }}</small></span><input id="favourite-alerts" class="switch" type="checkbox" role="switch"></label>
+        <button type="button" class="menu-line" data-open-exclusions-direct>{{ icon('eyeoff', asset_version) }}<span><b>{{ t('ui.ddce6f5b8fc3') }}</b><small>{{ t('library.hidden_note') }}</small></span>{{ icon('next', asset_version, 18) }}</button>
+        <button type="button" class="menu-line" data-open-playlist>{{ icon('send', asset_version) }}<span><b>{{ t('playlist.open') }}</b><small>{{ t('library.playlist_note') }}</small></span>{{ icon('next', asset_version, 18) }}</button>
+      </section>
+      <section class="page-section" aria-labelledby="favourite-stations-title"><div class="section-heading"><h2 id="favourite-stations-title">{{ t('favourites.stations') }}</h2></div><ul class="chips" id="favourite-stations">{% for station in stations %}<li data-library-station="{{ station.id }}" hidden><a class="chip" href="/radio?station_id={{ station.id }}">{{ station.name }}</a></li>{% endfor %}</ul><p class="hint" id="favourite-stations-empty">{{ t('favourites.no_station') }}</p></section>
+    </div>
+  </div>
+  <p class="hint">{{ t('library.local') }}</p>
+</div>

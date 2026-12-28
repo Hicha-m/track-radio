@@ -191,9 +191,10 @@ with tempfile.TemporaryDirectory(prefix="radio-station-cards-") as directory:
                 expect(page.locator('.station-card[data-station-id="1"]')).to_have_attribute(
                     "data-now-status", "current"
                 )
+                page.evaluate("window.RadioNavigation.go('/classement')")
+                expect(page.locator("#chart-title")).to_be_visible()
                 calls.clear()
-                page.evaluate("window.RadioNavigation.go('/')")
-                expect(page.locator("#chart-list")).to_be_visible()
+                page.evaluate("window.RadioNavigation.go('/radios')")
 
                 def card(index, page=page):
                     return page.locator(f'.station-card[data-station-id="{index + 1}"]')
@@ -264,6 +265,8 @@ with tempfile.TemporaryDirectory(prefix="radio-station-cards-") as directory:
                         "duration": 240,
                     }
                     db.commit()
+                # Visitors share an answer for two seconds.
+                time.sleep(2.1)
                 # The visible-page polling interval picks up the new source observation.
                 page.clock.run_for(30010)
                 expect(card(0).locator(".station-title")).to_have_text("New track")
@@ -326,7 +329,7 @@ with tempfile.TemporaryDirectory(prefix="radio-station-cards-") as directory:
                 page.locator("#admin-login input").fill("browser-test-only")
                 page.locator("#admin-login button").click()
                 expect(page).to_have_url(base + "/admin/dashboard")
-                page.evaluate("window.RadioNavigation.go('/')")
+                page.evaluate("window.RadioNavigation.go('/radios')")
                 expect(card(0)).to_have_attribute("data-now-status", "last_known")
                 expect(card(1)).to_have_attribute("data-now-status", "hidden")
                 expect(card(6)).to_have_attribute("data-now-status", "hidden")
@@ -366,11 +369,12 @@ with tempfile.TemporaryDirectory(prefix="radio-station-cards-") as directory:
                 expect(card(2)).to_have_attribute("data-now-status", "current")
                 assert len(calls) == previous + 1
                 # Clicking a station name opens its filtered broadcast history.
-                card(0).locator(".station-history-open").click()
+                # On a phone the same button sits on the station page.
+                card(0).locator(".station-history-open").dispatch_event("click")
                 expect(page.locator(".station-history-dialog")).to_be_visible()
                 expect(page.locator(".station-history-items")).to_contain_text("Current")
                 page.locator(".station-history-heading .text-button").click()
-                card(6).locator(".station-history-open").click()
+                card(6).locator(".station-history-open").dispatch_event("click")
                 expect(page.locator(".station-history-dialog")).to_be_visible()
                 expect(page.locator(".station-history-items li")).to_have_count(0)
                 expect(page.locator(".station-history-dialog [role=status]")).to_have_text(
