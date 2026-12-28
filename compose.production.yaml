@@ -41,6 +41,9 @@ services:
     # Visitors first: under contention the workers get a small share of the CPU.
     cpu_shares: 1024
     pids_limit: 64
+    # One descriptor per connection: above uvicorn's --limit-concurrency (Dockerfile).
+    ulimits:
+      nofile: 8192
     healthcheck:
       test: [CMD, python, -c, "import http.client; c=http.client.HTTPConnection('127.0.0.1',8000,timeout=5); c.request('GET','/health'); assert c.getresponse().status == 200"]
       interval: 30s

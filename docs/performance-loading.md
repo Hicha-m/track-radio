@@ -536,3 +536,102 @@ du `Dockerfile`.
 
 Endurance de 24 min refaite avec ce réglage : 113 Mio, stables sur toute la seconde
 moitié (+0,3 Mio), p95 de la page inchangé.
+
+## Base allégée (22 décembre 2026)
+
+### Mesures de production
+
+| Mesure | Valeur |
+| --- | --- |
+| CPU retiré par l’hébergeur (*steal*) | 79 % sur 20 à 60 s ; 34 % depuis le démarrage |
+| Mémoire | 951 Mio, ≈ 500 Mio en swap ; attente mémoire 14 à 45 % du temps |
+| Disque | 95 % plein : 16 copies de déploiement de 1,4 Gio |
+| Lectures du collecteur | 23 Gio en 4 h 40, pour une base de 1,4 Gio |
+| Passages / fiches | ≈ 383 000 / ≈ 22 200 |
+| Taille d’une fiche | ≈ 27 Kio, dont 26 Kio de propositions rarement lues |
+
+Le collecteur cherchait les fiches à enrichir toutes les 20 s sans index utile, et
+les colonnes testées se trouvaient après ces 26 Kio : SQLite devait les traverser.
+La base synthétique, aux fiches légères, ne pouvait pas le montrer.
+
+### Changements (migration 0023)
+
+- `track_metadata` : état et affichage en tête de ligne, propositions en fin,
+  compressées (zlib, sans perte) et chargées seulement à la demande ; index partiel
+  des fiches en attente.
+- `track_totals` : totaux par titre et radio, tenus par déclencheurs. La recherche de
+  titres sans filtre de date ne regroupe plus tout l’historique. Elle utilise toujours
+  les totaux du moment : `snapshot_id` ne s’y applique pas entre deux pages.
+- Premiers titres de chaque classement enregistrés à la publication.
+- Index `ix_plays_track_id` et `ix_plays_title` retirés (redondant, inutilisé).
+- Déploiement : trois copies de la base gardées, refus si l’espace manque.
+
+| Base de 1,12 million de passages, poste de développement | Avant | Après |
+| --- | ---: | ---: |
+| Fiches à enrichir (toutes les 20 s), lu | 49 Mio | 0,1 Mio |
+| Rattrapage du catalogue (toutes les 20 s), lu | 5,2 Mio | 0,4 Mio |
+| Recherche par défaut | 5,7 s | 0,6 s |
+| Recherche par texte | 5,5 s | 0,6 s |
+| Classement 7 jours, première lecture | 13 ms | 1,2 ms |
+| Recherches en erreur sous charge | 16 sur 16 | 0 sur 36 |
+
+Les résultats de recherche avant et après sont identiques. Ces durées ne valent pas
+pour la production, qu’il faut mesurer après déploiement. La base garde sa taille sur
+le disque tant qu’un `VACUUM` n’est pas fait ; l’espace libéré est réutilisé.
+
+## Cent visiteurs simultanés (23 décembre 2026)
+
+Mini PC, base synthétique de 30 jours (≈ 281 000 passages), API limitée à la moitié
+d’un cœur et 512 Mio. Page = accueil complet, avec ses appels et ses pochettes.
+
+| 100 visiteurs | Erreurs | Page p50 | Page p95 |
+| --- | ---: | ---: | ---: |
+| Avant, même page | 25,3 % | 6,2 s | 8,2 s |
+| Après, même page | 0 % | 34 ms | 175 ms |
+| Après, même page, 15 min | 0 % | 29 ms | 158 ms |
+| Après, tous des filtres différents | 0,01 % | 0,7 s | 2,7 s |
+
+- Paliers : objectif (p95 < 2 s, erreurs < 1 %) tenu à 100, dépassé à 150 (p95 3,0 s).
+- Pic soudain à 300 : 5 % de refus contrôlés (`503`), retour à la normale ensuite.
+- Mémoire : 109 Mio au plus en endurance, 189 Mio avec les filtres tous différents.
+- Trente recherches lancées ensemble : environ un tiers refusées après 8 s d’attente ;
+  `/health` répond en 0,1 s (6,1 s avant leur mise en file).
+
+« Filtres différents » (`--varied`) est volontairement extrême : période, radios et
+titres masqués propres à chaque visite. L’objectif de 2 s n’y est pas tenu.
+
+### Causes et changements
+
+- Chaque visiteur recalculait tout : les réponses publiques identiques sont calculées
+  une fois et partagées brièvement (`app/visitor_cache.py`), vidées à chaque écriture.
+- Les longues lectures SQLite se gênent entre fils (6 ms de CPU seule, 46 ms à douze) :
+  elles passent chacune leur tour (`app/services/turns.py`).
+- Les recherches attendent sans occuper de fil ; 12 requêtes traitées à la fois.
+- Une liste commune par période sert aux sélections de radios et aux titres masqués.
+
+Ces mesures ne valent pas pour la production, dont le processeur garanti est plus
+faible (≈ 1/8 de cœur) : à mesurer après déploiement.
+
+```bash
+python scripts/perf/profiles.py copie.db --profile load --visitors 100 [--varied]
+```
+
+### Parcours réaliste à la vitesse de la production
+
+`--journey` (`scripts/perf/journey.py`) simule des visites de deux minutes : accueil,
+lecture, clics (radios, période ou recherche), ouverture d’un morceau, page laissée
+ouverte et rafraîchie toutes les 30 s. Le 23 décembre 2026, un même calcul prenait
+≈ 33 fois plus de temps sur micro1 que sur le mini PC : l’API y est donc limitée ici à
+3 % d’un cœur. Base de 40 jours (≈ 374 000 passages), 100 visiteurs, 15 ms de réseau.
+
+| API limitée à | Version | Erreurs | Accueil p50 / p95 | Titre ouvert p50 | Recherche p50 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 3 % | avant | 12,5 % | 89 / 139 s | 3,8 s | 15 s |
+| 3 % | après | 2,8 % | 0,3 / 2,6 s | 2,9 s | 16 s |
+| 6 % | après | 2,0 % | 0,1 / 0,5 s | 0,2 s | 10 s |
+| 12 % | avant | 5,4 % | 0,4 / 7,2 s | 0,4 s | 5 s |
+| 12 % | après | 0,7 % | 0,05 / 0,2 s | 0,07 s | 8 s |
+| 25 % | après | 0,3 % | 0,05 / 0,2 s | 0,04 s | 7 s |
+
+Limites : la recherche relit tous les titres (0,3 à 0,4 s de CPU) et reste lente ;
+la mémoire de l’API en swap sur micro1 n’est pas reproduite.

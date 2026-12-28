@@ -1,7 +1,10 @@
+import asyncio
 from time import monotonic
+from typing import Annotated
 
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
@@ -12,7 +15,9 @@ prepare_temp_directory()
 
 # Requests never share one small pool with long computations: interactive pages keep
 # their own connections, while search, statistics and exports queue in a separate pool.
-INTERACTIVE_POOL = {"pool_size": 8, "max_overflow": 4, "pool_timeout": 1}
+# The wait absorbs a burst: a connection is held a few milliseconds, and refusing after
+# one second turned away visitors the server could serve right after.
+INTERACTIVE_POOL = {"pool_size": 8, "max_overflow": 4, "pool_timeout": 4}
 HEAVY_POOL = {"pool_size": 2, "max_overflow": 1, "pool_timeout": 3}
 DEFAULT_POOL = {"pool_size": 2, "max_overflow": 0, "pool_timeout": 5}
 
@@ -98,11 +103,36 @@ def get_heavy_db(request: Request):
 TEXT_FILTERS = ("q", "artist", "title", "raw", "genre")
 
 
-def get_explore_db(request: Request):
-    """Indexed lookups (a song, a station's latest plays) stay in the interactive pool."""
+def cheap_exploration(request: Request) -> bool:
+    """Indexed lookups: a song, a station's latest plays."""
     params = request.query_params
-    cheap = not any(params.get(name) for name in TEXT_FILTERS) and (
+    return not any(params.get(name) for name in TEXT_FILTERS) and (
         bool(params.get("track_id"))
         or (params.get("view", "plays") == "plays" and params.get("sort", "newest") == "newest")
     )
-    yield from (get_db if cheap else get_heavy_db)(request)
+
+
+# Searches wait here without holding a worker thread: queued in threads, thirty of them
+# kept every other visitor (and the health check) waiting for six seconds.
+_searches = asyncio.Semaphore(HEAVY_POOL["pool_size"])
+SEARCH_WAIT_SECONDS = 8
+
+
+async def search_turn(request: Request):
+    if cheap_exploration(request):
+        yield
+        return
+    try:
+        async with asyncio.timeout(SEARCH_WAIT_SECONDS):
+            await _searches.acquire()
+    except TimeoutError:
+        raise PoolTimeout("Trop de recherches en attente") from None
+    try:
+        yield
+    finally:
+        _searches.release()
+
+
+def get_explore_db(request: Request, _turn: Annotated[None, Depends(search_turn)] = None):
+    """Cheap lookups stay in the interactive pool; the time budget starts after the wait."""
+    yield from (get_db if cheap_exploration(request) else get_heavy_db)(request)
