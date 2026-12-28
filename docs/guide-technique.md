@@ -67,7 +67,7 @@ Après sélection sur la page courante, choisissez une action et cliquez sur **P
 
 La confirmation exige un aperçu signé, valable dix minutes, dont les données correspondent encore à la base. Une nouvelle observation par le collecteur ou une autre correction peut imposer de refaire l’aperçu. Les protections de session et CSRF s’appliquent aux deux étapes. Les caches de statistiques et de recherche du processus sont invalidés après modification.
 
-Pour **Mouv’**, le collecteur conserve désormais la réponse Radio France et normalise `now.startTime` lorsqu’il est disponible (epoch en secondes/millisecondes ou ISO avec fuseau). Comme pour Fun Radio, un événement source ancien ou déjà enregistré ne crée pas de nouveau passage ; un horaire source ultérieur permet une vraie rediffusion, même consécutive. La décision s’appuie sur la base et subsiste après redémarrage. Une disparition temporaire de l’horaire sur un libellé inchangé ne crée pas de doublon. Les écritures de collecte sont sérialisées par radio sur PostgreSQL ; SQLite reste prévu pour un seul processus collecteur.
+Pour **Mouv’**, le collecteur conserve désormais la réponse Radio France et normalise `now.startTime` lorsqu’il est disponible (epoch en secondes/millisecondes ou ISO avec fuseau). Comme pour Fun Radio, un événement source ancien ou déjà enregistré ne crée pas de nouveau passage ; un horaire source ultérieur permet une vraie rediffusion, même consécutive. La décision s’appuie sur la base et subsiste après redémarrage. Une disparition temporaire de l’horaire sur un libellé inchangé ne crée pas de doublon. Les écritures de collecte sont sérialisées par radio sur PostgreSQL ; sur SQLite, chaque enregistrement prend d’abord le verrou d’écriture (`BEGIN IMMEDIATE`) : deux collectes simultanées n’enregistrent plus deux fois le même passage.
 
 L’état de collecte conserve aussi le dernier horaire source connu indépendamment du libellé courant. Une transition vers une annonce sans horaire, blacklistée ou non, ne remet donc pas ce repère à zéro : le retour d’un événement déjà observé ou plus ancien est ignoré. Ce repère persiste après redémarrage ; un événement daté plus récent et les transitions des sources sans horaire restent enregistrés normalement. Lors de la reprise d’un ancien état blacklisté sans horaire, le dernier passage enregistré fournit le repère si sa réponse brute le contient. Cette protection ne supprime ni ne regroupe les données historiques.
 
@@ -369,27 +369,29 @@ Les responsabilités sont séparées :
 
 Après un push sur la branche par défaut (actuellement `master`), la CI appelle donc le CD. Son job `deploy`
 attend la publication et installe l’image identifiée par son digest sur
-`ubuntu@129.151.250.229`. Aucun clonage ni build sur le VPS. Le site est servi
+`ubuntu@129.151.229.170`. Aucun clonage ni build sur le VPS. Le site est servi
 sur le port 80, sans modifier le service existant sur 8080. L’administration HTTP
 est désactivée tant que ce déploiement utilise HTTP sans domaine.
 
 Prérequis : Docker avec Compose v2 (`--wait`), `curl`, `flock`, port 80 libre et
 accessible dans les pare-feu du VPS et de l’hébergeur. L’utilisateur `ubuntu`
-doit pouvoir exécuter `docker info` sans sudo. Vérifier aussi l’architecture :
-l’image de CI cible actuellement Linux amd64, pas ARM64.
+doit pouvoir exécuter `docker info` sans sudo. L’image est publiée pour Linux ARM64
+(serveur arm, production) et amd64 (retour arrière sur l’ancien serveur).
 
-Secrets GitHub Actions requis : `VPS_SSH_KEY` (clé privée dédiée autorisée sur
-le VPS) et `VPS_KNOWN_HOSTS` (entrée SSH du serveur vérifiée). Depuis PowerShell,
-si la connexion SSH habituelle a déjà enregistré et vérifié cette identité :
-
-```powershell
-ssh-keygen -F 129.151.250.229 -f "$HOME\.ssh\known_hosts" |
-  gh secret set VPS_KNOWN_HOSTS --repo Hicha-m/track-radio
-```
+Secret GitHub Actions requis : `VPS_SSH_KEY` (clé privée dédiée autorisée sur le VPS).
+L’identité SSH du serveur, publique, est dans `.github/known_hosts`.
 
 Ne pas utiliser une collecte `ssh-keyscan` non vérifiée pour établir la confiance.
 La CD utilise le `GITHUB_TOKEN` temporaire pour télécharger l’image GHCR, puis
 déconnecte le registre. Aucun token personnel GHCR nécessaire.
+
+### Musique ou pas
+
+`app/services/music.py` écarte les noms d’émission, jingles et slogans (« De 6h à 10h – Manu sur NRJ ») d’après des règles sûres : nom de la radio à la place de l’artiste, ou dans le titre avec un horaire, un slogan ou aucun artiste. Un cas douteux reste compté et rejoint la liste `GET /api/admin/music?state=review`. La décision de l’administrateur (`POST /api/admin/music/{id}`) l’emporte toujours. La liste noire ne tient plus compte de la ponctuation.
+
+Pour les flux sans horaire (ICY), un titre repris moins de 6 minutes après un jingle, ou renvoyé par un serveur en retard dans la minute qui suit un changement, reste le même passage.
+
+Historique : `python scripts/clean_history.py` montre ce qui serait masqué ou mis de côté, `--apply` l’applique. Les titres masqués restent dans l’historique, les doublons retirés sont copiés dans `data/archives`.
 
 ### Configurer les fournisseurs optionnels
 

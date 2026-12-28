@@ -41,6 +41,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+      # arm64 runs production; amd64 keeps the previous server (micro1) usable as a fallback.
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -58,6 +60,7 @@ jobs:
         id: publish
         with:
           context: .
+          platforms: linux/arm64,linux/amd64
           build-args: | 
             APP_REVISION=${{ github.event.workflow_run.head_sha }}
           push: true
@@ -100,7 +103,7 @@ jobs:
       contents: read
       packages: read
     env:
-      VPS: ubuntu@129.151.250.229
+      VPS: ubuntu@129.151.229.170
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,13 +111,11 @@ jobs:
       - name: Configure SSH
         env:
           SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           test -n "$SSH_KEY"
-          test -n "$KNOWN_HOSTS"
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cp .github/known_hosts ~/.ssh/known_hosts
           chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
           printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n  ConnectTimeout 15\n  ServerAliveInterval 30\n  ServerAliveCountMax 6\n' > ~/.ssh/config
       - name: Upload runtime configuration
