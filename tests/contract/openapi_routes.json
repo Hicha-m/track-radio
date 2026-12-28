@@ -50,6 +50,10 @@
   "query:exclusions"
  ],
  "GET /api/admin/exclusions": [],
+ "GET /api/admin/music": [
+  "query:page",
+  "query:state"
+ ],
  "GET /api/admin/plays": [
   "query:page",
   "query:q",
@@ -239,6 +243,9 @@
  "POST /api/admin/exclusions/bulk": [],
  "POST /api/admin/login": [],
  "POST /api/admin/logout": [],
+ "POST /api/admin/music/{key}": [
+  "path:key!"
+ ],
  "POST /api/admin/plays/apply": [],
  "POST /api/admin/plays/preview": [],
  "POST /api/catalog/{key}/candidate-artwork": [

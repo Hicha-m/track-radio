@@ -31,6 +31,25 @@ class GlobalExclusion(Base):
     __table_args__ = (Index("ix_global_exclusions_match", "artist_normalized", "title_normalized"),)
 
 
+class MusicReview(Base):
+    """Lines rejected or doubted by the music rules, and the administrator's decisions."""
+
+    __tablename__ = "music_reviews"
+    __table_args__ = (Index("ix_music_reviews_queue", "manual", "kind", "last_seen_at"),)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    artist: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    title: Mapped[str] = mapped_column(String(500))
+    station_id: Mapped[int | None] = mapped_column(
+        ForeignKey("stations.id", ondelete="SET NULL"), nullable=True
+    )
+    kind: Mapped[str] = mapped_column(String(10))
+    reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    manual: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AdminSession(Base):
     __tablename__ = "admin_sessions"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

@@ -211,7 +211,14 @@ async def collect_round(client, retry_state, schedule=None):
                 schedule[station.id] = retry_state[station.id][1]
             logger.warning("Radio %s : %s, nouvel essai dans %ss", station.id, reason, delay)
 
-    await asyncio.gather(*(consume() for _ in range(settings.collector_concurrency)))
+    # Wait for every consumer before raising: a round abandoned halfway kept collecting
+    # in the background while the next one collected the same radios.
+    results = await asyncio.gather(
+        *(consume() for _ in range(settings.collector_concurrency)), return_exceptions=True
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
     await asyncio.to_thread(
         report, SessionLocal, "collector", "completed", completed=completed, failed=failed
     )

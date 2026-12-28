@@ -19,7 +19,7 @@ from app.admin_sessions import (
 )
 from app.config import settings
 from app.database import get_db
-from app.models import GlobalExclusion, Play, Station, TrackMetadata
+from app.models import GlobalExclusion, MusicReview, Play, Station, TrackMetadata
 from app.security import require_admin
 from app.services.broadcast_audit import AuditFilters, audit
 from app.services.catalog import public_metadata
@@ -354,9 +354,73 @@ def hide_globally(payload: GlobalHiddenTrack, db: Db):
 def restore_globally(key: str, db: Db):
     from app.services.exclusions import global_revision
 
-    db.execute(delete(GlobalExclusion).where(GlobalExclusion.id == key))
-    db.commit()
+    entry = db.get(GlobalExclusion, key)
+    if entry is not None:
+        from app.services.music import accept
+
+        # Restoring a title is a decision: the music rules must not reject it again.
+        accept(db, entry.artist, entry.title)
+        db.execute(delete(GlobalExclusion).where(GlobalExclusion.id == key))
+        db.commit()
     return {"revision": global_revision(db)}
+
+
+class MusicDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    music: bool
+
+
+@router.get("/music")
+def music_reviews(
+    db: Db,
+    state: Literal["review", "show", "decided"] = "review",
+    page: int = Query(1, ge=1, le=100000),
+):
+    """Lines the music rules doubted or rejected, most recent first."""
+    condition = (
+        MusicReview.manual.is_(True)
+        if state == "decided"
+        else (MusicReview.manual.is_(False)) & (MusicReview.kind == state)
+    )
+    rows = db.execute(
+        select(MusicReview, Station.name)
+        .outerjoin(Station, Station.id == MusicReview.station_id)
+        .where(condition)
+        .order_by(MusicReview.last_seen_at.desc(), MusicReview.id)
+        .offset((page - 1) * 25)
+        .limit(26)
+    ).all()
+    from app.services.data_admin import utc
+
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "artist": r.artist,
+                "title": r.title,
+                "station": station,
+                "kind": r.kind,
+                "reason": r.reason,
+                "manual": r.manual,
+                "last_seen_at": utc(r.last_seen_at),
+            }
+            for r, station in rows[:25]
+        ],
+        "total": db.scalar(select(func.count()).select_from(MusicReview).where(condition)),
+        "has_more": len(rows) > 25,
+    }
+
+
+@router.post("/music/{key}")
+def decide_music(key: str, payload: MusicDecision, db: Db):
+    from app.services.exclusions import global_revision
+    from app.services.music import decide
+
+    review = db.get(MusicReview, key)
+    if review is None:
+        raise HTTPException(404, "Titre introuvable.")
+    decide(db, review, payload.music)
+    return {"id": key, "kind": review.kind, "revision": global_revision(db)}
 
 
 @router.get("/plays")
