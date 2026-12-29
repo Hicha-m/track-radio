@@ -33,6 +33,7 @@ SCRIPTS = (
     "charts",
     "dashboard",
     "navigation",
+    "pwa",
 )
 
 

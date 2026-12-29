@@ -124,6 +124,24 @@
     const image = cover.querySelector('img');
     if (image && !expandedArt.querySelector('img')) expandedArtwork(image);
   }
+  // Title, cover and buttons on the phone's lock screen, headset and notification.
+  let sessionKey = '';
+  function updateMediaSession(playing) {
+    const session = navigator.mediaSession;
+    // A YouTube video has its own controls; nothing chosen yet means nothing to show.
+    if (!session || mode === 'video' || !audio.getAttribute('src')) return;
+    const image = currentTrack?.metadata?.cover_url || currentTrack?.cover_url
+      || (mode === 'radio' && radio?.id ? `/api/stations/${encodeURIComponent(radio.id)}/artwork` : '/static/icon-512.png');
+    const next = JSON.stringify([title.textContent, artist.textContent, name.textContent, image]);
+    if (next !== sessionKey) {
+      sessionKey = next;
+      session.metadata = new MediaMetadata({title: title.textContent, artist: artist.textContent || name.textContent, album: name.textContent, artwork: [{src: new URL(image, location.href).href}]});
+    }
+    session.playbackState = playing ? 'playing' : 'paused';
+    const navigation = window.RadioPlaylists?.navigationState?.() || {};
+    session.setActionHandler('previoustrack', navigation.previous ? () => window.RadioPlaylists.previous() : null);
+    session.setActionHandler('nexttrack', navigation.next ? () => window.RadioPlaylists.next() : null);
+  }
   function openMode() {
     updateExpandedMode(!toggle.disabled && toggle.getAttribute('aria-pressed') === 'true');
     expandedMode.showModal();
@@ -276,6 +294,7 @@
     panel.dataset.mode = mode;
     document.documentElement.dataset.playerMode = mode;
     updateExpandedMode(playing);
+    updateMediaSession(playing);
     seek.hidden = mode === 'radio';
     document.querySelector('.player-live').hidden = mode !== 'radio';
     back.hidden = mode === 'radio' || !radio;
@@ -578,6 +597,12 @@
     }
     sync();
   }
+  navigator.mediaSession?.setActionHandler('play', () => play());
+  navigator.mediaSession?.setActionHandler('pause', () => {
+    pause();
+    // A muted stream loses its notification: really stop it, and resume it live.
+    if (mode === 'radio') { radioReloadRequired = true; radioAudio.pause(); }
+  });
   function startVideo(adapter, track) {
     cancelSequence(); quietRadio(); excerptAudio.pause(); video = adapter; metadataVersion++;
     mode = 'video'; previewKey = null; setCurrentTrack(track); showArtwork(track);
@@ -599,6 +624,6 @@
 
   radioAudio.muted = true;
   if (radio) { showArtwork({}, radio); refreshNowPlaying(); }
-  window.setInterval(() => { if (!document.hidden && mode === 'radio') refreshNowPlaying(); }, 20000);
+  window.setInterval(() => { if ((!document.hidden || !suspended) && mode === 'radio') refreshNowPlaying(); }, 20000);
   syncVolume(); sync(); syncProgress();
 })();

@@ -12,6 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg?v={{ asset_version }}">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v={{ asset_version }}">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v={{ asset_version }}">
+  <link rel="manifest" href="/manifest.webmanifest">
   <script id="i18n-catalog" type="application/json">{{ translations | tojson }}</script>
   <script id="i18n-fallback" type="application/json">{{ french_translations | tojson }}</script>
   <link rel="preload" href="/static/fonts/hanken-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -70,6 +71,7 @@
     <label class="checkbox"><input id="experimental-radio-youtube" type="checkbox">{{ t('playback.radio_youtube_experimental') }}</label>
     <p class="hint">{{ t('playback.radio_youtube_note') }}</p>
     <p id="resume-radio-target" class="hint"></p>
+    <button id="install-app" class="text-button" type="button" hidden>{{ t('app.install') }}</button>
     <a class="text-button" href="/admin">{{ t('ui.4b42c6690ebe') }}</a>
   </dialog>
   <section class="player" aria-label="Lecteur radio" data-station-id="{{ station_id or '' }}">

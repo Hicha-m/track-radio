@@ -1,0 +1,23 @@
+{
+  "id": "/",
+  "name": "track-radio",
+  "short_name": "track-radio",
+  "description": "Écouter la radio en direct et voir les titres les plus diffusés.",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111214",
+  "theme_color": "#111214",
+  "categories": ["music", "entertainment"],
+  "icons": [
+    {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/static/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "shortcuts": [
+    {"name": "Radios", "url": "/radios", "icons": [{"src": "/static/icon-192.png", "sizes": "192x192"}]},
+    {"name": "Ma musique", "url": "/ma-musique", "icons": [{"src": "/static/icon-192.png", "sizes": "192x192"}]},
+    {"name": "Classement", "url": "/classement", "icons": [{"src": "/static/icon-192.png", "sizes": "192x192"}]}
+  ]
+}

@@ -1,4 +1,5 @@
 {
+  "app.install": "Installer l’application",
   "stations.directory": "Toutes les radios, réunies dans un catalogue consultable.",
   "stations.search": "Rechercher une radio",
   "stations.results": "{count} radio(s) trouvée(s)",

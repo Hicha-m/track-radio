@@ -263,6 +263,7 @@
  "GET /ma-musique": [
   "query:station_id"
  ],
+ "GET /manifest.webmanifest": [],
  "GET /radio": [
   "query:station_id"
  ],
@@ -272,6 +273,7 @@
  "GET /recherche": [
   "query:station_id"
  ],
+ "GET /service-worker.js": [],
  "GET /stats": [
   "query:station_id"
  ],

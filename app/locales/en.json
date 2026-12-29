@@ -1,4 +1,5 @@
 {
+  "app.install": "Install the app",
   "stations.directory": "Browse and search all radio stations.",
   "stations.search": "Search stations",
   "stations.results": "{count} station(s) found",

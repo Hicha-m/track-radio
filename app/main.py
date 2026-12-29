@@ -12,7 +12,13 @@ from urllib.parse import quote
 
 import anyio.to_thread
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
@@ -81,6 +87,9 @@ ASSET_VERSION = hashlib.sha256(
     )
     + BUNDLE
 ).hexdigest()[:12]
+SERVICE_WORKER = (
+    Path("app/static/service-worker.js").read_text().replace("__ASSET_VERSION__", ASSET_VERSION)
+)
 DbSession = Annotated[Session, Depends(get_db)]
 # SQLite integers are 64-bit: a larger identifier is invalid input, not a server error.
 StationId = Annotated[int, Query(ge=1, le=2**63 - 1)]
@@ -117,6 +126,23 @@ def javascript_bundle():
         headers={
             "Cache-Control": "public, max-age=31536000, immutable",
         },
+    )
+
+
+@app.get("/manifest.webmanifest")
+def web_manifest():
+    return FileResponse(
+        "app/static/manifest.webmanifest",
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/service-worker.js")
+def service_worker():
+    # Served from the root: a worker only controls the pages below its own address.
+    return Response(
+        SERVICE_WORKER, media_type="text/javascript", headers={"Cache-Control": "no-cache"}
     )
 
 
