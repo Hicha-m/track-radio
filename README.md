@@ -177,5 +177,6 @@ Les pushes sur `master` déclenchent la **CI** : tests Python et JavaScript, Ruf
 - [Workflows CI/CD](.github/workflows) : configuration des contrôles et du déploiement.
 - [`GET /health`](docs/guide-technique.md#santé-des-conteneurs) : santé de l’API ; `/api/version` expose la révision et l’empreinte des assets.
 - [Guide technique](docs/guide-technique.md) : HTTPS, variables serveur, sauvegardes, restauration, API et gestion des radios.
+- [Rétrospective des incidents](docs/retrospective-incidents.md) : causes, corrections et leçons des pannes d’octobre à décembre 2026.
 
 Les identifiants restent hors du dépôt et de l’image. Les données persistantes doivent être sauvegardées avant toute restauration ou modification de stockage.
